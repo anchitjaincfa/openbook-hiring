@@ -59,7 +59,7 @@ test('published assessment is frozen and candidate view hides reviewer guidance'
   const managerToken = publication.body.managerToken;
   editableDraft.task = 'Changed after publication';
   const managerView = await call(null, managerToken);
-  assert.notEqual(managerView.body.assessment.task, 'Changed after publication');
+  assert.equal(managerView.body.assessment.task, draft.task);
   assert.equal(managerView.body.assessment.version, 1);
 
   const invitation = await call({ action: 'invite', token: managerToken, candidateName: 'Sample candidate', reviewerNames: ['Ari', 'Bea'] });
@@ -73,9 +73,10 @@ test('published assessment is frozen and candidate view hides reviewer guidance'
   const startedView = await call(null, candidateToken);
   assert.equal(startedView.body.assessment.task, draft.task);
   assert.equal(startedView.body.assessment.plantedIssue, undefined);
-  assert.equal(candidateView.body.assessment.reviewerNotes, undefined);
-  assert.equal(candidateView.body.assessment.rubric, undefined);
-  assert.equal(candidateView.body.assessment.followUpQuestions, undefined);
+  assert.equal(startedView.body.assessment.reviewerNotes, undefined);
+  assert.equal(startedView.body.assessment.rubric, undefined);
+  assert.equal(startedView.body.assessment.followUpQuestions, undefined);
+  assert.equal(JSON.stringify(startedView.body).includes(draft.plantedIssue), false);
 });
 
 test('capabilities enforce role boundaries and expiry', async () => {
@@ -87,6 +88,8 @@ test('capabilities enforce role boundaries and expiry', async () => {
   assert.equal((await call({ action: 'start', token: managerToken })).status, 403);
   assert.equal((await call({ action: 'score', token: candidateToken, scores: [] })).status, 403);
   assert.equal((await call({ action: 'invite', token: reviewerToken, candidateName: 'Other', reviewerNames: ['Pat'] })).status, 403);
+  assert.equal((await call({ action: 'start', token: candidateToken })).status, 200);
+  assert.equal((await call({ action: 'submit', token: candidateToken, response: 'I would investigate the checkout failures, verify the health checks, and validate retry behavior.' })).status, 200);
   advance(15 * 24 * 60 * 60 * 1000);
   assert.equal((await call(null, candidateToken)).status, 404);
   assert.equal((await call(null, reviewerToken)).status, 200);
