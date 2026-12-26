@@ -339,7 +339,7 @@
     };
     submit.addEventListener('click',submitFinal);
     work.append(form,log,issues,submit);
-    updateTimer();timerId=setInterval(updateTimer,1000);saveInterval=setInterval(saveDraft,15000);
+    updateTimer();timerId=setInterval(updateTimer,1000);saveInterval=setInterval(saveDraft,15000);if(pendingSave&&!expiryHandled)saveDraft(true);
     response.addEventListener('blur',()=>saveDraft());issueInput.addEventListener('blur',()=>saveDraft());
     if(visibilityHandler)document.removeEventListener('visibilitychange',visibilityHandler);
     const activeToken=currentToken;visibilityHandler=async()=>{if(activeToken!==currentToken||!document.contains(timer))return;if(document.hidden){saveDraft(true,true);return;}try{const fresh=await view(activeToken);if(activeToken!==currentToken||!document.contains(timer))return;if(fresh.candidate?.submittedAt){loadToken(activeToken);return;}serverNow=new Date(fresh.serverTime||Date.now()).getTime();startPerf=performance.now();deadline=new Date(fresh.candidate?.deadline||c.deadline).getTime();updateTimer();}catch{updateTimer();}};
