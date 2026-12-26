@@ -12,6 +12,7 @@
   let currentToken;
   let creatorKey='';
   let issuedLinks=[];
+  let keepaliveBytes=0;
   const text = (value) => value == null ? '' : String(value);
   const lines = (value) => Array.isArray(value) ? value.map(text).filter(Boolean) : text(value).split(/\n+/).map(v => v.trim()).filter(Boolean);
   const safeName = (value) => text(value).trim().slice(0, 120);
@@ -23,9 +24,11 @@
   const absoluteLink = (token) => location.origin + location.pathname + '#token=' + encodeURIComponent(token);
   const fmtDate = (iso) => iso ? new Date(iso).toLocaleString([], {dateStyle:'medium',timeStyle:'short'}) : '—';
   const number = (x) => Number.isFinite(Number(x)) ? Number(x) : 0;
-  const api = async (body) => {
+  const api = async (body,options={}) => {
+    const payload=JSON.stringify(body),bytes=new TextEncoder().encode(payload).length,useKeepalive=Boolean(options.keepalive&&bytes+keepaliveBytes<60000);
+    if(useKeepalive)keepaliveBytes+=bytes;
     const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),15000);
-    let response;try{response=await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:controller.signal,keepalive:body.action==='autosave'});}catch(err){if(err.name==='AbortError')throw new Error('The request timed out. Please retry.');throw err;}finally{clearTimeout(timeout);}
+    let response;try{response=await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json'},body:payload,signal:controller.signal,keepalive:useKeepalive});}catch(err){if(err.name==='AbortError')throw new Error('The request timed out. Please retry.');throw err;}finally{clearTimeout(timeout);if(useKeepalive)keepaliveBytes-=bytes;}
     let data;
     try { data = await response.json(); } catch { throw new Error('The server returned an unreadable response.'); }
     if (!response.ok) {const err=new Error(data.error || data.message || 'The request could not be completed.');err.status=response.status;throw err;}
@@ -247,7 +250,7 @@
     let lastSavedPayload='',lastSaveAttemptAt=0,saveConflict=false;
     const pendingPayloads=new Set(),inFlight=new Set();
     const snapshot=()=>({action:'autosave',token:currentToken,response:response.value,promptLog:Array.from(logArea.querySelectorAll('.prompt-row')).map(row=>({tool:row.querySelector('input').value.trim(),prompt:row.querySelector('textarea').value.trim()})).filter(x=>x.tool||x.prompt),caughtIssues:lines(issueInput.value)});
-    saveDraft=(urgent=false)=>{
+    saveDraft=(urgent=false,leaving=false)=>{
       if(expiryHandled||saveConflict||!document.contains(response))return Promise.resolve();
       const payload=snapshot(),serialized=JSON.stringify(payload);
       if(!payload.response.trim()&&!payload.promptLog.length&&!payload.caughtIssues.length&&!lastSavedPayload&&!pendingPayloads.size)return Promise.resolve();
@@ -258,7 +261,7 @@
       if(nextRevision>300){saveStatus.textContent='Save limit reached. Submit your work before time ends.';return Promise.resolve();}
       lastSaveAttemptAt=Date.now();payload.revision=nextRevision++;pendingPayloads.add(serialized);saveStatus.textContent='Saving work…';
       try{const local=JSON.parse(sessionStorage.getItem(storageKey)||'null');if(local){local.attemptedRevision=payload.revision;sessionStorage.setItem(storageKey,JSON.stringify(local));}}catch{}
-      let job;job=api(payload).then(result=>{
+      let job;job=api(payload,{keepalive:leaving}).then(result=>{
         if(payload.revision>=serverRevision){serverRevision=payload.revision;lastSavedPayload=serialized;if(document.contains(saveStatus))saveStatus.textContent='Saved at '+fmtDate(result.savedAt);}
         try{const local=JSON.parse(sessionStorage.getItem(storageKey)||'null');if(local){local.revision=serverRevision;local.dirty=JSON.stringify(snapshot())!==serialized;local.attemptedRevision=Math.max(Number(local.attemptedRevision||0),payload.revision);sessionStorage.setItem(storageKey,JSON.stringify(local));}}catch{}
       }).catch(err=>{
@@ -310,7 +313,7 @@
     updateTimer();timerId=setInterval(updateTimer,1000);saveInterval=setInterval(saveDraft,15000);
     response.addEventListener('blur',()=>saveDraft());issueInput.addEventListener('blur',()=>saveDraft());
     if(visibilityHandler)document.removeEventListener('visibilitychange',visibilityHandler);
-    const activeToken=currentToken;visibilityHandler=async()=>{if(activeToken!==currentToken||!document.contains(timer))return;if(document.hidden){saveDraft(true);return;}try{const fresh=await view(activeToken);if(activeToken!==currentToken||!document.contains(timer))return;if(fresh.candidate?.submittedAt){loadToken(activeToken);return;}serverNow=new Date(fresh.serverTime||Date.now()).getTime();startPerf=performance.now();deadline=new Date(fresh.candidate?.deadline||c.deadline).getTime();updateTimer();}catch{updateTimer();}};
+    const activeToken=currentToken;visibilityHandler=async()=>{if(activeToken!==currentToken||!document.contains(timer))return;if(document.hidden){saveDraft(true,true);return;}try{const fresh=await view(activeToken);if(activeToken!==currentToken||!document.contains(timer))return;if(fresh.candidate?.submittedAt){loadToken(activeToken);return;}serverNow=new Date(fresh.serverTime||Date.now()).getTime();startPerf=performance.now();deadline=new Date(fresh.candidate?.deadline||c.deadline).getTime();updateTimer();}catch{updateTimer();}};
     document.addEventListener('visibilitychange',visibilityHandler);window.addEventListener('focus',visibilityHandler);window.addEventListener('pageshow',visibilityHandler);
   }
   function reviewer(data) {
