@@ -3,12 +3,16 @@
   const app = document.getElementById('app');
   const toast = document.getElementById('toast');
   let timerId;
+  let saveTimer;
+  let saveInterval;
+  let finalizationTimer;
   let visibilityHandler;
   let loadSequence=0;
   let draft;
   let currentToken;
   let creatorKey='';
   let issuedLinks=[];
+  let keepaliveBytes=0;
   const text = (value) => value == null ? '' : String(value);
   const lines = (value) => Array.isArray(value) ? value.map(text).filter(Boolean) : text(value).split(/\n+/).map(v => v.trim()).filter(Boolean);
   const safeName = (value) => text(value).trim().slice(0, 120);
@@ -20,12 +24,17 @@
   const absoluteLink = (token) => location.origin + location.pathname + '#token=' + encodeURIComponent(token);
   const fmtDate = (iso) => iso ? new Date(iso).toLocaleString([], {dateStyle:'medium',timeStyle:'short'}) : '—';
   const number = (x) => Number.isFinite(Number(x)) ? Number(x) : 0;
-  const api = async (body) => {
-    const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),15000);
-    let response;try{response=await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:controller.signal});}catch(err){if(err.name==='AbortError')throw new Error('The request timed out. Please retry.');throw err;}finally{clearTimeout(timeout);}
-    let data;
-    try { data = await response.json(); } catch { throw new Error('The server returned an unreadable response.'); }
-    if (!response.ok) throw new Error(data.error || data.message || 'The request could not be completed.');
+  const api = async (body,options={}) => {
+    const payload=JSON.stringify(body),bytes=new TextEncoder().encode(payload).length,useKeepalive=Boolean(options.keepalive&&bytes+keepaliveBytes<60000);
+    if(useKeepalive)keepaliveBytes+=bytes;
+    const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),body.action==='autosave'?7000:15000);
+    let response,data;
+    try{
+      response=await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json'},body:payload,signal:controller.signal,keepalive:useKeepalive});
+      try{data=await response.json();}catch(err){if(err.name==='AbortError')throw err;throw new Error('The server returned an unreadable response.');}
+    }catch(err){if(err.name==='AbortError')throw new Error('The request timed out. Please retry.');throw err;}
+    finally{clearTimeout(timeout);if(useKeepalive)keepaliveBytes-=bytes;}
+    if (!response.ok) {const err=new Error(data.error || data.message || 'The request could not be completed.');err.status=response.status;throw err;}
     return data;
   };
   const view = (token) => api({action:'view',token});
@@ -206,7 +215,7 @@
     const work=app.querySelector('#candidate-work'),holder=app.querySelector('#timer-holder');
     if(c.submittedAt) {
       holder.append(node('span','badge','Submitted '+fmtDate(c.submittedAt)));
-      const done=panel('Submission received');done.append(node('p','','Your response is in. The hiring team will use your work and the fixed live questions below.'));
+      const done=panel('Submission received');done.append(node('p','',c.submissionSource==='autosave'?'Your last saved draft was finalized when time ended. The hiring team will use that work and the fixed live questions below.':'Your response is in. The hiring team will use your work and the fixed live questions below.'));
       if(a.followUpQuestions?.length)list(done,a.followUpQuestions,true);
       work.append(done);return;
     }
@@ -218,18 +227,20 @@
     }
     const timer=node('div','timer');timer.setAttribute('role','timer');const announce=node('span','sr-only');announce.setAttribute('aria-live','polite');holder.append(timer,announce);
     let serverNow=new Date(data.serverTime||Date.now()).getTime(),startPerf=performance.now(),deadline=new Date(c.deadline).getTime();
-    let submitFinal,expiryHandled=false,warnedFive=false,warnedOne=false;
+    let expiryHandled=false,warnedFive=false,warnedOne=false,nearSaveTen=false,nearSaveFive=false,saveDraft=()=>Promise.resolve();
     const updateTimer=()=>{const remaining=Math.max(0,deadline-(serverNow+performance.now()-startPerf));const mins=Math.floor(remaining/60000),secs=Math.floor(remaining%60000/1000);timer.textContent='◷  '+String(mins).padStart(2,'0')+':'+String(secs).padStart(2,'0')+' remaining';timer.classList.toggle('urgent',remaining<300000);
       if(remaining<=300000&&!warnedFive){warnedFive=true;announce.textContent=remaining>240000?'Five minutes remain.':'Less than five minutes remain.';}if(remaining<=60000&&!warnedOne){warnedOne=true;announce.textContent=remaining>45000?'One minute remains.':'Less than one minute remains.';}
-      if(!remaining&&submitFinal&&!expiryHandled){expiryHandled=true;clearInterval(timerId);announce.textContent='Time is up. Submitting your current work.';submitFinal(true);}
+      if(remaining>0&&remaining<=10000&&!nearSaveTen){nearSaveTen=true;saveDraft(true);}if(remaining>0&&remaining<=5000&&!nearSaveFive){nearSaveFive=true;saveDraft(true);}
+      if(!remaining&&!expiryHandled){expiryHandled=true;clearInterval(timerId);clearInterval(saveInterval);clearTimeout(saveTimer);announce.textContent='Time is up. Your last pre-deadline save will be finalized.';if(confirmationBox)confirmationBox.remove();submit.disabled=true;response.disabled=true;issueInput.disabled=true;addPrompt.disabled=true;logArea.querySelectorAll('input,textarea,button').forEach(x=>x.disabled=true);work.append(node('div','warning-callout','Time is up. Any work saved before the deadline will be finalized for the hiring team. This may take about two minutes.'));const activeToken=currentToken;finalizationTimer=setTimeout(()=>{if(activeToken===currentToken)loadToken(activeToken);},125000);}
     };
-    const form=panel('Your work');form.append(node('p','','Explain your approach and your final recommendation or deliverable. Your draft stays in this browser tab until submission.'));
+    const form=panel('Your work');form.append(node('p','','Explain your approach and your final recommendation or deliverable. Your draft saves automatically to our server. If time runs out before you submit, your last saved draft will be sent to the hiring team.'));
     const responseWrap=node('div','field'),lab=node('label','','Your response'),response=node('textarea');response.id='candidate-response';lab.htmlFor=response.id;response.rows=13;response.maxLength=20000;response.required=true;response.placeholder='Write your work here…';responseWrap.append(lab,response);form.append(responseWrap);
     const log=panel('AI prompt and tool log');log.append(node('p','','Optional. List the prompts and tools you used. Counts are candidate-reported, not independently verified.'));
-    const logArea=node('div');log.append(logArea);const addPrompt=node('button','button button-outline','+ Add prompt');addPrompt.type='button';log.append(addPrompt);
-    const issues=panel('Issues you noticed');issues.append(node('p','','Optional. If you found bad data, unclear assumptions, or an AI mistake, describe each issue on a separate line.'));
+    const logArea=node('div');log.append(logArea);const addPrompt=node('button','button button-outline','+ Add prompt');addPrompt.type='button';const saveStatus=node('p','small muted',c.lastSavedAt?'Last saved '+fmtDate(c.lastSavedAt):'Your work will save automatically.');log.append(addPrompt,saveStatus);
+    const issues=panel('Issues you noticed');issues.append(node('p','','Optional. If you found bad data, unclear assumptions, or an AI mistake, describe each issue on a separate line. Up to 10 issues, 500 characters each.'));
     const issueWrap=node('div','field'),issueInput=node('textarea');issueInput.rows=4;issueInput.placeholder='One issue per line…';issueInput.maxLength=5000;issueInput.setAttribute('aria-label','Issues noticed');issueWrap.append(issueInput);issues.append(issueWrap);
     const addRow=(tool='',prompt='')=>{
+      if(logArea.querySelectorAll('.prompt-row').length>=20){showToast('You can log up to 20 prompts.');return;}
       const row=node('div','prompt-row'),grid=node('div','form-grid'),toolWrap=node('div','field'),promptWrap=node('div','field field-full');
       const t=node('input'),p=node('textarea');t.placeholder='Tool name (e.g. ChatGPT)';t.maxLength=80;t.value=tool;p.placeholder='What did you ask?';p.maxLength=1000;p.value=prompt;
       const rowId='prompt-'+Math.random().toString(36).slice(2);t.id=rowId+'-tool';p.id=rowId+'-text';const toolLabel=node('label','','Tool'),promptLabel=node('label','','Prompt');toolLabel.htmlFor=t.id;promptLabel.htmlFor=p.id;toolWrap.append(toolLabel,t);promptWrap.append(promptLabel,p);grid.append(toolWrap,promptWrap);
@@ -237,27 +248,105 @@
       row.append(grid,remove);logArea.append(row);t.addEventListener('input',persist);p.addEventListener('input',persist);
     };
     const storageKey='openbook-draft-'+currentToken;
-    const persist=()=>{try{sessionStorage.setItem(storageKey,JSON.stringify({response:response.value,issues:issueInput.value,prompts:Array.from(logArea.querySelectorAll('.prompt-row')).map(row=>({tool:row.querySelector('input').value,prompt:row.querySelector('textarea').value}))}));}catch{}};
-    try{const saved=JSON.parse(sessionStorage.getItem(storageKey)||'null');if(saved){response.value=text(saved.response);issueInput.value=text(saved.issues);for(const item of saved.prompts||[])addRow(item.tool,item.prompt);}}catch{}
+    let localRecord=null;try{localRecord=JSON.parse(sessionStorage.getItem(storageKey)||'null');}catch{}
+    let serverRevision=Number(c.draft?.revision||0),lastSavedPayload='',lastSaveAttemptAt=0,saveConflict=Boolean(localRecord?.conflict),showConflictChoice=()=>{};
+    let saving=false,queued=false,queuedUrgent=false,queuedLeaving=false,savePromise=Promise.resolve(),retryTimerId,retryDelay=500;
+    let pendingSave=localRecord?.pending||null;
+    const snapshot=()=>({action:'autosave',token:currentToken,response:response.value,promptLog:Array.from(logArea.querySelectorAll('.prompt-row')).map(row=>({tool:row.querySelector('input').value.trim(),prompt:row.querySelector('textarea').value.trim()})).filter(x=>x.tool||x.prompt),caughtIssues:lines(issueInput.value)});
+    const writeLocal=(changes)=>{try{const local=JSON.parse(sessionStorage.getItem(storageKey)||'null')||{response:response.value,issues:issueInput.value,prompts:[]};Object.assign(local,changes);sessionStorage.setItem(storageKey,JSON.stringify(local));}catch{}};
+    saveDraft=(urgent=false,leaving=false)=>{
+      if(expiryHandled||saveConflict||!document.contains(response))return Promise.resolve();
+      if(saving){queued=true;queuedUrgent=queuedUrgent||urgent;queuedLeaving=queuedLeaving||leaving;return savePromise;}
+      let request=pendingSave;
+      if(!request){
+        const payload=snapshot(),serialized=JSON.stringify(payload);
+        if(!payload.response.trim()&&!payload.promptLog.length&&!payload.caughtIssues.length&&!lastSavedPayload)return Promise.resolve();
+        if(payload.promptLog.length>20||payload.caughtIssues.length>10||payload.caughtIssues.some(x=>x.length>500)){saveStatus.textContent='Use up to 20 prompts and 10 issues of 500 characters each.';return Promise.resolve();}
+        if(serialized===lastSavedPayload)return Promise.resolve();
+        const elapsed=Date.now()-lastSaveAttemptAt;
+        if(!urgent&&elapsed<15000){clearTimeout(saveTimer);saveTimer=setTimeout(()=>saveDraft(),15000-elapsed);return Promise.resolve();}
+        if(serverRevision>=300){saveStatus.textContent='Save limit reached. Submit your work before time ends.';return Promise.resolve();}
+        payload.revision=serverRevision+1;payload.expectedPreviousRevision=serverRevision;
+        request={payload,serialized};pendingSave=request;writeLocal({pending:request});
+      }
+      saving=true;lastSaveAttemptAt=Date.now();saveStatus.textContent='Saving work…';
+      savePromise=api(request.payload,{keepalive:leaving}).then(result=>{
+        serverRevision=Number(result.revision||request.payload.revision);lastSavedPayload=request.serialized;pendingSave=null;retryDelay=500;clearTimeout(retryTimerId);
+        const dirty=JSON.stringify(snapshot())!==request.serialized;
+        writeLocal({pending:null,revision:serverRevision,dirty,conflict:false});
+        if(document.contains(saveStatus))saveStatus.textContent='Saved at '+fmtDate(result.savedAt);
+        if(dirty){queued=true;queuedUrgent=true;}
+      }).catch(err=>{
+        if(err.status===409&&!/45-minute window|already submitted/i.test(err.message||'')){
+          pendingSave=null;saveConflict=true;writeLocal({pending:null,conflict:true});
+          if(document.contains(saveStatus))saveStatus.textContent='Another tab saved a different draft. Choose which work to keep.';
+          view(currentToken).then(fresh=>{if(!document.contains(response))return;remote=fresh.candidate?.draft||remote;serverRevision=Math.max(serverRevision,Number(remote?.revision||0));showConflictChoice();}).catch(()=>showConflictChoice());
+        }else if(err.status===400){
+          pendingSave=null;writeLocal({pending:null});
+          if(document.contains(saveStatus))saveStatus.textContent=err.message||'This draft could not be saved. Check its length.';
+        }else{
+          if(document.contains(saveStatus))saveStatus.textContent='Save outcome uncertain. Retrying the same revision…';
+          if(err.status===409&&/45-minute window/i.test(err.message||'')&&!document.hidden)visibilityHandler?.();
+          if(!expiryHandled){clearTimeout(retryTimerId);retryTimerId=setTimeout(()=>saveDraft(true),retryDelay);retryDelay=Math.min(8000,retryDelay*2);}
+        }
+      }).finally(()=>{
+        saving=false;if(queued&&!saveConflict&&!expiryHandled){const u=queuedUrgent,l=queuedLeaving;queued=false;queuedUrgent=false;queuedLeaving=false;saveDraft(u,l);}
+      });
+      return savePromise;
+    };
+    const persist=()=>{writeLocal({response:response.value,issues:issueInput.value,prompts:Array.from(logArea.querySelectorAll('.prompt-row')).map(row=>({tool:row.querySelector('input').value,prompt:row.querySelector('textarea').value})),revision:serverRevision,dirty:true,conflict:saveConflict,pending:pendingSave});clearTimeout(saveTimer);saveTimer=setTimeout(()=>saveDraft(),2500);};
+    let remote=c.draft;const saved=localRecord?.dirty?localRecord:remote&&Number(remote.revision||0)>Number(localRecord?.revision||0)?remote:localRecord||remote;
+    if(localRecord?.dirty&&!localRecord.pending&&remote&&Number(remote.revision||0)>Number(localRecord.revision||0))saveConflict=true;
+    if(saved){response.value=text(saved.response);issueInput.value=Array.isArray(saved.caughtIssues)?saved.caughtIssues.join('\n'):text(saved.issues);for(const item of saved.prompts||saved.promptLog||[])addRow(item.tool,item.prompt);}
+    if(remote)lastSavedPayload=JSON.stringify({action:'autosave',token:currentToken,response:text(remote.response),promptLog:remote.promptLog||[],caughtIssues:remote.caughtIssues||[]});
+    showConflictChoice=()=>{
+      if(!saveConflict||!document.contains(response)||work.querySelector('.conflict-choice'))return;
+      const box=node('div','warning-callout conflict-choice');box.append(node('strong','','Two different drafts need your choice.'),node('p','small','This tab has unsaved work and the server has another version. Choose one before autosave continues. Your timer keeps running.'));
+      const keep=node('button','button button-dark','Keep this tab’s work'),useServer=node('button','button button-outline','Load saved draft');keep.type='button';useServer.type='button';useServer.style.marginLeft='8px';
+      keep.addEventListener('click',()=>{saveConflict=false;pendingSave=null;serverRevision=Math.max(serverRevision,Number(remote?.revision||0));box.remove();persist();saveDraft(true);saveStatus.textContent='Saving selected local work…';});
+      useServer.addEventListener('click',()=>{if(!remote)return;response.value=text(remote.response);issueInput.value=lines(remote.caughtIssues).join('\n');logArea.replaceChildren();for(const item of remote.promptLog||[])addRow(item.tool,item.prompt);saveConflict=false;serverRevision=Math.max(serverRevision,Number(remote.revision||0));lastSavedPayload=JSON.stringify(snapshot());try{sessionStorage.removeItem(storageKey);}catch{}box.remove();saveStatus.textContent='Loaded the latest saved draft.';});
+      box.append(keep);if(remote)box.append(useServer);work.prepend(box);
+    };
+    if(saveConflict)showConflictChoice();
     response.addEventListener('input',persist);issueInput.addEventListener('input',persist);addPrompt.addEventListener('click',()=>{addRow();persist();});
     const submit=node('button','button button-primary','Submit final work →');submit.type='button';submit.style.marginTop='17px';
-    let frozenPayload,submitting=false;
-    submitFinal=async(auto=false)=>{
-      if(submitting)return;
-      if(!response.value.trim()&&!frozenPayload){if(auto){announce.textContent='Time is up. No response was entered.';work.append(node('div','warning-callout','Time is up. No response was submitted.'));submit.disabled=true;response.disabled=true;addPrompt.disabled=true;issueInput.disabled=true;}else{showToast('Write your response before submitting.');response.focus();}return;}
-      if(!auto&&!frozenPayload&&!confirm('Submit your final response? You cannot change it afterward.'))return;
-      if(!expiryHandled||auto)frozenPayload=null;
-      if(!frozenPayload){const promptLog=Array.from(logArea.querySelectorAll('.prompt-row')).map(row=>({tool:row.querySelector('input').value.trim(),prompt:row.querySelector('textarea').value.trim()})).filter(x=>x.tool||x.prompt);frozenPayload={action:'submit',token:currentToken,response:response.value.trim(),promptLog,caughtIssues:lines(issueInput.value)};}
-      if(auto){response.disabled=true;issueInput.disabled=true;addPrompt.disabled=true;logArea.querySelectorAll('input,textarea,button').forEach(x=>x.disabled=true);}
-      submitting=true;await busy(submit,async()=>{await api(frozenPayload);try{sessionStorage.removeItem(storageKey);}catch{}await loadToken(currentToken);showToast('Your response was submitted.');});submitting=false;
-      if(auto&&document.contains(submit))submit.textContent='Retry final submission';
+    let submitting=false,confirmationBox;
+    const prepareSubmission=()=>{
+      if(response.value.trim().length<20){showToast('Write at least 20 characters before submitting.');response.focus();return null;}
+      const promptLog=Array.from(logArea.querySelectorAll('.prompt-row')).map(row=>({tool:row.querySelector('input').value.trim(),prompt:row.querySelector('textarea').value.trim()})).filter(x=>x.tool||x.prompt);
+      const caughtIssues=lines(issueInput.value);
+      if(promptLog.length>20||promptLog.some(x=>x.tool.length<2||x.prompt.length<2)){showToast('Keep to 20 prompts and fill in both tool and prompt for each.');return null;}
+      if(caughtIssues.length>10||caughtIssues.some(x=>x.length>500)){showToast('Keep to 10 issues of 500 characters each.');return null;}
+      return {action:'submit',token:currentToken,response:response.value.trim(),promptLog,caughtIssues};
     };
-    submit.addEventListener('click',()=>submitFinal(false));
+    const submitFinal=()=>{
+      if(submitting||expiryHandled)return;
+      if(!prepareSubmission())return;
+      saveDraft(true);
+      if(confirmationBox)return;
+      confirmationBox=node('div','info-callout');confirmationBox.style.marginTop='12px';
+      confirmationBox.append(node('strong','','Submit final work?'),node('p','small','This is final. The timer keeps running until the server receives your response.'));
+      const confirmButton=node('button','button button-dark','Yes, submit now'),cancelButton=node('button','button button-outline','Keep editing');
+      confirmButton.type='button';cancelButton.type='button';cancelButton.style.marginLeft='8px';
+      cancelButton.addEventListener('click',()=>{confirmationBox.remove();confirmationBox=null;});
+      confirmButton.addEventListener('click',async()=>{
+        if(submitting||expiryHandled)return;
+        const remaining=deadline-(serverNow+performance.now()-startPerf);
+        if(remaining<=0){updateTimer();return;}
+        const payload=prepareSubmission();if(!payload)return;
+        saveDraft(true);submitting=true;confirmButton.disabled=true;
+        await busy(submit,async()=>{await api(payload);try{sessionStorage.removeItem(storageKey);}catch{}await loadToken(currentToken);showToast('Your response was submitted.');});
+        submitting=false;if(document.contains(confirmButton))confirmButton.disabled=false;
+      });
+      confirmationBox.append(confirmButton,cancelButton);work.append(confirmationBox);
+    };
+    submit.addEventListener('click',submitFinal);
     work.append(form,log,issues,submit);
-    updateTimer();timerId=setInterval(updateTimer,1000);
+    updateTimer();timerId=setInterval(updateTimer,1000);saveInterval=setInterval(saveDraft,15000);if(pendingSave&&!expiryHandled)saveDraft(true);
+    response.addEventListener('blur',()=>saveDraft());issueInput.addEventListener('blur',()=>saveDraft());
     if(visibilityHandler)document.removeEventListener('visibilitychange',visibilityHandler);
-    const activeToken=currentToken;visibilityHandler=async()=>{if(document.hidden||activeToken!==currentToken||!document.contains(timer))return;try{const fresh=await view(activeToken);if(activeToken!==currentToken||!document.contains(timer))return;if(fresh.candidate?.submittedAt){loadToken(activeToken);return;}serverNow=new Date(fresh.serverTime||Date.now()).getTime();startPerf=performance.now();deadline=new Date(fresh.candidate?.deadline||c.deadline).getTime();updateTimer();}catch{updateTimer();}};
-    document.addEventListener('visibilitychange',visibilityHandler);
+    const activeToken=currentToken;visibilityHandler=async()=>{if(activeToken!==currentToken||!document.contains(timer))return;if(document.hidden){saveDraft(true,true);return;}try{const fresh=await view(activeToken);if(activeToken!==currentToken||!document.contains(timer))return;if(fresh.candidate?.submittedAt){loadToken(activeToken);return;}serverNow=new Date(fresh.serverTime||Date.now()).getTime();startPerf=performance.now();deadline=new Date(fresh.candidate?.deadline||c.deadline).getTime();updateTimer();}catch{updateTimer();}};
+    document.addEventListener('visibilitychange',visibilityHandler);window.addEventListener('focus',visibilityHandler);window.addEventListener('pageshow',visibilityHandler);
   }
   function reviewer(data) {
     const a=data.assessment||{},c=data.candidate||{},existing=data.scorecard;
@@ -287,7 +376,7 @@
     else form.addEventListener('submit',async(e)=>{e.preventDefault();const scores=Array.from(rows.querySelectorAll('.score-row')).map(row=>({criterionId:row.dataset.criterionId,score:Number(row.querySelector('select').value),evidence:row.querySelector('textarea').value.trim()}));if(scores.some(s=>!s.score||!s.evidence)){showToast('Score every criterion and include evidence.');return;}await busy(button,async()=>{await api({action:'score',token:currentToken,scores});await loadToken(currentToken);showToast('Scorecard submitted.');});});
   }
   async function loadToken(token) {
-    clearInterval(timerId);if(visibilityHandler){document.removeEventListener('visibilitychange',visibilityHandler);visibilityHandler=null;}const sequence=++loadSequence;if(token!==currentToken){issuedLinks=[];}currentToken=token;app.innerHTML='<div class="loading-screen"><span class="spinner" aria-hidden="true"></span><p>Opening your workspace…</p></div>';
+    clearInterval(timerId);clearInterval(saveInterval);clearTimeout(saveTimer);clearTimeout(finalizationTimer);if(visibilityHandler){document.removeEventListener('visibilitychange',visibilityHandler);window.removeEventListener('focus',visibilityHandler);window.removeEventListener('pageshow',visibilityHandler);visibilityHandler=null;}const sequence=++loadSequence;if(token!==currentToken){issuedLinks=[];}currentToken=token;app.innerHTML='<div class="loading-screen"><span class="spinner" aria-hidden="true"></span><p>Opening your workspace…</p></div>';
     try {const data=await view(token);if(sequence!==loadSequence||currentToken!==token)return;if(data.role==='manager')manager(data);else if(data.role==='candidate')candidate(data);else if(data.role==='reviewer')reviewer(data);else throw new Error('This link has an unknown role.');}
     catch(err){if(sequence!==loadSequence||currentToken!==token)return;app.innerHTML='<div class="error-screen"><span class="eyebrow">Link unavailable</span><h1>We couldn’t open this workspace.</h1><p id="error-message"></p><a class="button button-dark" href="/">Return home</a></div>';set('#error-message',err.message||'The link may have expired or been revoked.');}
     window.scrollTo({top:0,behavior:'instant'});
