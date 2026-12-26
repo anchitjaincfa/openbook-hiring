@@ -5,7 +5,6 @@ import { InputError, text, stringList, validateDraft, validateInput, validateSco
 
 export const config = { maxDuration: 60 };
 const durationMs = 45 * 60 * 1000;
-const submissionGraceMs = 60 * 1000;
 const finalizationDelayMs = 120 * 1000;
 const dayMs = 24 * 60 * 60 * 1000;
 const defaultRandom = {
@@ -90,10 +89,7 @@ export function createHandler({ store = createBlobStore(), clock = () => Date.no
   }
 
   async function latestDraft(candidateId) {
-    const drafts = await store.scan(draftPrefix(candidateId));
-    if (!drafts.length) return null;
-    drafts.sort((a, b) => b.savedAtMs - a.savedAtMs || String(b.snapshotId).localeCompare(String(a.snapshotId)));
-    return drafts[0];
+    return store.latest(draftPrefix(candidateId));
   }
 
   async function finalizeExpired(candidateId, session, required = false) {
@@ -115,7 +111,7 @@ export function createHandler({ store = createBlobStore(), clock = () => Date.no
     const work = { response: draft.response, promptLog: draft.promptLog, caughtIssues: draft.caughtIssues };
     const submission = {
       candidateId, ...work, fingerprint: fingerprint(work),
-      submittedAt: new Date(clock()).toISOString(), source: 'autosave', savedAt: draft.savedAt
+      submittedAt: session.deadline, finalizedAt: new Date(clock()).toISOString(), source: 'autosave', savedAt: draft.savedAt
     };
     try { await store.write(submissionPath(candidateId), submission); }
     catch (error) {
@@ -174,7 +170,7 @@ export function createHandler({ store = createBlobStore(), clock = () => Date.no
           caughtIssues: submission?.caughtIssues || [],
           submissionSource: submission?.source || null,
           lastSavedAt: draft?.savedAt || submission?.savedAt || null,
-          draft: draft ? { response: draft.response, promptLog: draft.promptLog, caughtIssues: draft.caughtIssues, savedAt: draft.savedAt } : null
+          draft: draft ? { response: draft.response, promptLog: draft.promptLog, caughtIssues: draft.caughtIssues, savedAt: draft.savedAt, revision: draft.revision } : null
         },
         serverTime
       };
@@ -240,7 +236,7 @@ export function createHandler({ store = createBlobStore(), clock = () => Date.no
         const cap = await authorize(body.token, 'candidate');
         let session = await store.read(sessionPath(cap.candidateId));
         if (!session) {
-          if (cap.expiresAt < clock() + durationMs + submissionGraceMs) throw new InputError('This link expires too soon to start.', 409);
+          if (cap.expiresAt <= clock() + durationMs + finalizationDelayMs) throw new InputError('This link expires too soon to start.', 409);
           const startedAt = new Date(clock()).toISOString();
           const deadline = new Date(clock() + durationMs).toISOString();
           session = { candidateId: cap.candidateId, startedAt, deadline };
@@ -260,13 +256,21 @@ export function createHandler({ store = createBlobStore(), clock = () => Date.no
         if (await store.read(submissionPath(cap.candidateId))) throw new InputError('Response already submitted.', 409);
         const now = clock();
         if (now > Date.parse(session.deadline)) throw new InputError('The 45-minute window has ended.', 409);
+        if (!Number.isInteger(body.revision) || body.revision < 1 || body.revision > 300) throw new InputError('Autosave revision must be 1–300.');
         const work = validateSubmission(body, { autosave: true });
-        const snapshotId = random.id();
+        const path = draftPrefix(cap.candidateId) + String(999999 - body.revision).padStart(6, '0') + '.json';
         const savedAt = new Date(now).toISOString();
-        await store.write(draftPrefix(cap.candidateId) + now + '-' + snapshotId + '.json', {
-          candidateId: cap.candidateId, snapshotId, savedAtMs: now, savedAt, ...work
-        });
-        return { savedAt, deadline: session.deadline };
+        const snapshot = { candidateId: cap.candidateId, revision: body.revision, savedAtMs: now, savedAt, ...work, fingerprint: fingerprint(work) };
+        try { await store.write(path, snapshot); }
+        catch (error) {
+          const existing = await store.read(path);
+          if (existing?.fingerprint !== snapshot.fingerprint) {
+            if (existing) throw new InputError('Autosave revision already used.', 409);
+            throw error;
+          }
+          return { savedAt: existing.savedAt, deadline: session.deadline, revision: existing.revision };
+        }
+        return { savedAt, deadline: session.deadline, revision: body.revision };
       }
       case 'finalize': {
         const cap = await authorize(body.token, 'candidate');
@@ -285,7 +289,7 @@ export function createHandler({ store = createBlobStore(), clock = () => Date.no
           if (existing.fingerprint === submissionFingerprint) return { submittedAt: existing.submittedAt, source: existing.source || 'submitted' };
           throw new InputError('Response already submitted.', 409);
         }
-        if (clock() > Date.parse(session.deadline) + submissionGraceMs) throw new InputError('The 45-minute window has ended.', 409);
+        if (clock() > Date.parse(session.deadline)) throw new InputError('The 45-minute window has ended. Saved work will be finalized after the in-flight buffer.', 409);
         const submission = { candidateId: cap.candidateId, ...validated, fingerprint: submissionFingerprint, submittedAt: new Date(clock()).toISOString(), source: 'submitted' };
         try { await store.write(submissionPath(cap.candidateId), submission); }
         catch (error) {
