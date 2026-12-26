@@ -5,6 +5,8 @@
   let timerId;
   let draft;
   let currentToken;
+  let creatorKey='';
+  let issuedLinks=[];
   const text = (value) => value == null ? '' : String(value);
   const lines = (value) => Array.isArray(value) ? value.map(text).filter(Boolean) : text(value).split(/\n+/).map(v => v.trim()).filter(Boolean);
   const safeName = (value) => text(value).trim().slice(0, 120);
@@ -25,18 +27,7 @@
     if (!response.ok) throw new Error(data.error || data.message || 'The request could not be completed.');
     return data;
   };
-  const view = async (token) => {
-    try { return await api({action:'view',token}); }
-    catch (err) {
-      if (err.message && /unknown action|invalid action|method/i.test(err.message)) {
-        const response = await fetch('/api?token=' + encodeURIComponent(token), {cache:'no-store'});
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.error || 'Could not open this link.');
-        return data;
-      }
-      throw err;
-    }
-  };
+  const view = (token) => api({action:'view',token});
   const busy = async (button, task) => {
     const old = button.textContent;
     button.disabled = true; button.textContent = 'Working…';
@@ -69,6 +60,7 @@
     <form class="form-card" id="create-form"><div class="form-grid">
     <div class="field"><label for="role-title">Role title</label><input id="role-title" name="roleTitle" placeholder="e.g. Product Operations Lead" required maxlength="120"></div>
     <div class="field"><label for="role-family">Role family</label><select id="role-family" name="roleFamily"><option value="product">Product & operations</option><option value="engineering">Engineering</option><option value="marketing">Marketing & growth</option><option value="general">General / other</option></select></div>
+    <div class="field field-full"><label for="creator-key">Manager access code</label><input id="creator-key" name="creatorKey" type="password" autocomplete="off" required placeholder="Enter your private code"><small>Required to create an assessment. Keep it private.</small></div>
     <div class="field field-full"><label for="jd">Job description</label><textarea id="jd" name="jd" placeholder="Paste responsibilities, team context, and what success looks like…" required minlength="80" maxlength="8000"></textarea><small>Include the core responsibilities and the decisions this person will make.</small></div>
     <div class="field field-full"><label for="skills">Skills to observe</label><input id="skills" name="skills" placeholder="e.g. prioritization, analytical thinking, clear communication" maxlength="500"><small>Separate skills with commas. You can refine the rubric in the next step.</small></div></div>
     <div class="form-footer"><p>45 minutes · Open book · AI allowed · Manager-reviewed before publishing</p><button class="button button-dark" type="submit">Generate draft <span aria-hidden="true">→</span></button></div></form></section>
@@ -76,7 +68,8 @@
     app.querySelector('#create-form').addEventListener('submit', async (event) => {
       event.preventDefault();
       const form=event.currentTarget, button=form.querySelector('button[type=submit]');
-      const body={action:'draft',roleTitle:form.roleTitle.value.trim(),jd:form.jd.value.trim(),roleFamily:form.roleFamily.value,skills:form.skills.value.split(',').map(v=>v.trim()).filter(Boolean)};
+      const body={action:'draft',creatorKey:form.creatorKey.value.trim(),roleTitle:form.roleTitle.value.trim(),jd:form.jd.value.trim(),roleFamily:form.roleFamily.value,skills:form.skills.value.split(',').map(v=>v.trim()).filter(Boolean)};
+      creatorKey=body.creatorKey;
       if(body.jd.length<80){showToast('Add a little more detail to the job description.');return;}
       await busy(button, async()=>{const result=await api(body);draft=result.draft;renderDraft();});
     });
@@ -109,14 +102,14 @@
       for(let score=1;score<=4;score++){const f=node('div','field'), label=node('label','','Score '+score), input=node('input');input.value=text(criterion.anchors?.[score]);input.setAttribute('aria-label','Criterion '+(index+1)+' score '+score+' anchor');f.append(label,input);anchors.append(f);}
       box.append(anchors);rubric.append(box);
     });
-    app.querySelector('#back-draft').addEventListener('click',landing);
+    app.querySelector('#back-draft').addEventListener('click',()=>{if(confirm('Discard this draft and start over?'))landing();});
     app.querySelector('#draft-form').addEventListener('submit',async(e)=>{
       e.preventDefault(); const form=e.currentTarget, button=form.querySelector('#publish-button');
       form.querySelectorAll('[data-key]').forEach(input=>{draft[input.dataset.key]=['deliverables','followUpQuestions'].includes(input.dataset.key)?lines(input.value):input.value.trim();});
       const rubricBoxes=Array.from(form.querySelectorAll('.criterion-editor'));
       draft.rubric=rubricBoxes.map((box,index)=>{const input=box.querySelectorAll('input');return {...draft.rubric[index],name:input[0].value.trim(),description:box.querySelector('textarea').value.trim(),anchors:{1:input[1].value.trim(),2:input[2].value.trim(),3:input[3].value.trim(),4:input[4].value.trim()}};});
-      if(!draft.task||!draft.deliverables.length||!draft.followUpQuestions.length){showToast('Complete the task, deliverables, and follow-up questions.');return;}
-      await busy(button,async()=>{const result=await api({action:'publish',draft});currentToken=result.managerToken;history.replaceState(null,'',result.managerUrl||absoluteLink(currentToken));await loadToken(currentToken);showToast('Assessment published. Keep your manager link safe.');});
+      if(!draft.roleTitle||!draft.task||!draft.deliverables.length||!draft.followUpQuestions.length||draft.rubric.some(x=>!x.name||!x.description||[1,2,3,4].some(n=>!x.anchors[n]))){showToast('Complete the task, questions, and all rubric descriptions and score anchors.');return;}
+      await busy(button,async()=>{const result=await api({action:'publish',draft,creatorKey});currentToken=result.managerToken;history.replaceState(null,'',absoluteLink(currentToken));draft=undefined;await loadToken(currentToken);showToast('Assessment published. Keep your manager link safe.');});
     });
   }
   function assessmentDetails(assessment,role) {
@@ -124,9 +117,6 @@
     const task=panel('The work sample');task.append(node('p','',assessment.task));wrap.append(task);
     if(assessment.context)wrap.append(panel('Context and source material',node('p','',assessment.context)));
     const del=panel('What to submit');list(del,assessment.deliverables);wrap.append(del);
-    if(role!=='candidate' || assessment.followUpQuestions?.length) {
-      const follow=panel('Fixed live follow-up questions');list(follow,assessment.followUpQuestions,true);wrap.append(follow);
-    }
     return wrap;
   }
   function manager(data) {
@@ -135,12 +125,14 @@
     set('#manager-title',a.roleTitle||'Assessment');set('#candidate-count',candidates.length+' candidates');set('#manager-mode',modeLabel(a.generationMode));
     app.querySelector('#manager-link').append(linkRow('Manager',absoluteLink(currentToken)));
     app.querySelector('#manager-assessment').append(assessmentDetails(a,'manager'));
+    if(a.followUpQuestions?.length){const q=panel('Fixed live questions');list(q,a.followUpQuestions,true);app.querySelector('#manager-assessment').append(q);}
+    const savedLinks=app.querySelector('#invite-links');for(const link of issuedLinks)savedLinks.append(linkRow(link.label,link.url));
     const area=app.querySelector('#candidate-list');
     if(!candidates.length){const empty=node('div','empty-state');empty.append(node('div','empty-icon','↗'),node('h3','','No candidates yet'),node('p','','Invite a candidate and their reviewers to begin collecting evidence.'));area.append(empty);}
     else {
       for(const c of candidates) {
         const card=node('article','detail-card');card.style.padding='19px';card.style.marginBottom='12px';
-        const head=node('div','panel-header'), title=node('div'), badge=node('span','badge '+(c.submittedAt?'':'badge-orange'),c.submittedAt?'Submitted':'In progress');
+        const head=node('div','panel-header'), title=node('div'), badge=node('span','badge '+(c.submittedAt?'':c.startedAt?'badge-orange':'badge-blue'),c.submittedAt?'Submitted':c.startedAt?'In progress':'Not started');
         title.append(node('h3','',c.name),node('p','small muted','Started '+fmtDate(c.startedAt)+' · Submitted '+fmtDate(c.submittedAt)));head.append(title,badge);card.append(head);
         const stats=node('div','stat-grid');[['Prompts logged',c.promptCount||0],['Issues caught',c.errorCatchCount||0],['Scorecards',(c.scorecards||[]).length]].forEach(([label,value])=>{const s=node('div','stat');s.append(node('b','',value),node('span','',label));stats.append(s);});card.append(stats);
         const cards=c.scorecards||[];
@@ -166,12 +158,12 @@
       const reviewerNames=form.querySelector('#reviewer-names').value.split(',').map(safeName).filter(Boolean);
       if(!reviewerNames.length){showToast('Add at least one reviewer.');return;}
       await busy(button,async()=>{const result=await api({action:'invite',token:currentToken,candidateName,reviewerNames});
-        const holder=app.querySelector('#invite-links');holder.replaceChildren();holder.append(node('h3','','Save these invitation links'));
-        holder.append(node('p','small muted','These links are shown now. Share each one only with its intended person.'));
-        holder.append(linkRow(candidateName+' · candidate',result.candidateUrl));
-        for(const reviewer of result.reviewerUrls||[])holder.append(linkRow(reviewer.name+' · reviewer',reviewer.url));
+        issuedLinks.push({label:candidateName+' · candidate',url:result.candidateUrl});
+        for(const reviewer of result.reviewerUrls||[])issuedLinks.push({label:reviewer.name+' · reviewer',url:reviewer.url});
+        const holder=app.querySelector('#invite-links');holder.replaceChildren(node('h3','','Save these invitation links'),node('p','small muted','Share each link only with its intended person.'));
+        for(const link of issuedLinks)holder.append(linkRow(link.label,link.url));
         form.reset();showToast('Private links created.');
-        setTimeout(async()=>{try{const fresh=await view(currentToken);const preserved=holder.cloneNode(true);manager(fresh);app.querySelector('#invite-links').replaceWith(preserved);preserved.id='invite-links';}catch{}},300);
+        const requestedToken=currentToken;try{const fresh=await view(requestedToken);if(requestedToken===currentToken)manager(fresh);}catch{}
       });
     });
   }
@@ -179,7 +171,7 @@
     const a=data.assessment||{},c=data.candidate||{};
     app.innerHTML=`<div class="app-view"><div class="view-header"><div><span class="eyebrow">Candidate work sample</span><h1 id="candidate-title"></h1><p id="candidate-subtitle"></p></div><div id="timer-holder"></div></div><div class="two-col"><div class="stack"><div id="candidate-details"></div><div id="candidate-work"></div></div><aside class="stack"><div class="panel"><h3>How this works</h3><p>You have 45 minutes after starting. This is open book: use notes, search, or AI. The assessment asks you to show your reasoning and check what your tools produce.</p><div class="info-callout">Your AI prompts, tools, and caught issues are self-reported. Record only what you’re comfortable sharing with the hiring team.</div></div><div class="panel"><h3>What reviewers value</h3><p>Clear reasoning, sound judgment, concrete tradeoffs, and a useful final result. The team will use a shared rubric.</p></div></aside></div></div>`;
     set('#candidate-title',a.roleTitle||'Work sample');set('#candidate-subtitle','Hello, '+(c.name||'candidate')+'. This is an AI-allowed, open-book task.');
-    app.querySelector('#candidate-details').append(assessmentDetails(a,'candidate'));
+    if(c.startedAt) app.querySelector('#candidate-details').append(assessmentDetails(a,'candidate'));
     const work=app.querySelector('#candidate-work'),holder=app.querySelector('#timer-holder');
     if(c.submittedAt) {
       holder.append(node('span','badge','Submitted '+fmtDate(c.submittedAt)));
@@ -210,7 +202,7 @@
       const remove=node('button','text-link','Remove');remove.type='button';remove.addEventListener('click',()=>{row.remove();persist();});
       row.append(grid,remove);logArea.append(row);t.addEventListener('input',persist);p.addEventListener('input',persist);
     };
-    const storageKey='openbook-draft-'+currentToken.slice(0,12);
+    const storageKey='openbook-draft-'+currentToken;
     const persist=()=>{try{sessionStorage.setItem(storageKey,JSON.stringify({response:response.value,issues:issueInput.value,prompts:Array.from(logArea.querySelectorAll('.prompt-row')).map(row=>({tool:row.querySelector('input').value,prompt:row.querySelector('textarea').value}))}));}catch{}};
     try{const saved=JSON.parse(sessionStorage.getItem(storageKey)||'null');if(saved){response.value=text(saved.response);issueInput.value=text(saved.issues);for(const item of saved.prompts||[])addRow(item.tool,item.prompt);}}catch{}
     response.addEventListener('input',persist);issueInput.addEventListener('input',persist);addPrompt.addEventListener('click',()=>{addRow();persist();});
@@ -234,7 +226,7 @@
     app.querySelector('#reviewer-task').append(assessmentDetails(a,'reviewer'));
     set('#candidate-response-text',c.response||'No response recorded.');
     const prompts=app.querySelector('#reviewer-prompts');
-    if((c.promptLog||[]).length){const l=node('ol');for(const entry of c.promptLog){l.append(node('li','',text(entry.tool||'Tool')+': '+text(entry.prompt||entry)));}prompts.append(l);}else prompts.append(node('p','muted small','No prompts were reported.'));
+    if((c.promptLog||[]).length){const l=node('ol');for(const entry of c.promptLog){l.append(node('li','',text(entry.tool||'Tool')+': '+text(typeof entry==='string'?entry:entry.prompt||'')));}prompts.append(l);}else prompts.append(node('p','muted small','No prompts were reported.'));
     const issues=app.querySelector('#reviewer-issues');if((c.caughtIssues||[]).length)list(issues,c.caughtIssues);else issues.append(node('p','muted small','No issues were reported.'));
     const qs=app.querySelector('#reviewer-questions');list(qs,a.followUpQuestions,true);
     if(a.reviewerNotes)qs.append(panel('Reviewer guidance',node('p','',a.reviewerNotes)));
@@ -243,22 +235,24 @@
     for(const criterion of a.rubric||[]){
       const row=node('div','score-row');row.dataset.criterionId=criterion.id;
       const label=node('div');label.append(node('h4','',criterion.name),node('p','',criterion.description));row.append(label);
-      const select=node('select','score-select');select.required=true;select.setAttribute('aria-label',criterion.name+' score');select.append(node('option','','Score'));
+      const select=node('select','score-select');select.required=true;select.setAttribute('aria-label',criterion.name+' score');const placeholder=node('option','','Score');placeholder.value='';select.append(placeholder);
       for(let n=1;n<=4;n++){const opt=node('option','',n+'/4');opt.value=n;select.append(opt);}row.append(select);
       const anchors=node('div','anchors');for(let n=1;n<=4;n++){const item=node('div','anchor');item.append(node('b','','Score '+n),node('span','',criterion.anchors?.[n]||''));anchors.append(item);}row.append(anchors);
       const evidenceWrap=node('div','field field-full'),evidence=node('textarea');evidence.required=true;evidence.maxLength=3000;evidence.placeholder='What in the response supports this score?';evidence.setAttribute('aria-label',criterion.name+' evidence');evidenceWrap.append(node('label','','Evidence'),evidence);row.append(evidenceWrap);rows.append(row);
       const previous=(existing?.scores||[]).find(x=>x.criterionId===criterion.id);if(previous){select.value=previous.score;evidence.value=previous.evidence;}
     }
     const form=app.querySelector('#score-form'),button=app.querySelector('#score-submit');
-    if(existing){form.querySelectorAll('input,textarea,select').forEach(x=>x.disabled=true);button.remove();form.append(node('div','info-callout','Scorecard submitted '+fmtDate(existing.submittedAt)+'. It is final.'));}
+    if(!c.submittedAt){form.replaceChildren(node('div','warning-callout','The candidate has not submitted yet. Return after their response is final.'));}
+    else if(existing){form.querySelectorAll('input,textarea,select').forEach(x=>x.disabled=true);button.remove();form.append(node('div','info-callout','Scorecard submitted '+fmtDate(existing.submittedAt)+'. It is final.'));}
     else form.addEventListener('submit',async(e)=>{e.preventDefault();const scores=Array.from(rows.querySelectorAll('.score-row')).map(row=>({criterionId:row.dataset.criterionId,score:Number(row.querySelector('select').value),evidence:row.querySelector('textarea').value.trim()}));if(scores.some(s=>!s.score||!s.evidence)){showToast('Score every criterion and include evidence.');return;}await busy(button,async()=>{await api({action:'score',token:currentToken,scores});await loadToken(currentToken);showToast('Scorecard submitted.');});});
   }
   async function loadToken(token) {
     clearInterval(timerId);currentToken=token;app.innerHTML='<div class="loading-screen"><span class="spinner" aria-hidden="true"></span><p>Opening your workspace…</p></div>';
-    try {const data=await view(token);if(data.role==='manager')manager(data);else if(data.role==='candidate')candidate(data);else if(data.role==='reviewer')reviewer(data);else throw new Error('This link has an unknown role.');}
+    try {const data=await view(token);if(currentToken!==token)return;if(data.role==='manager')manager(data);else if(data.role==='candidate')candidate(data);else if(data.role==='reviewer')reviewer(data);else throw new Error('This link has an unknown role.');}
     catch(err){app.innerHTML='<div class="error-screen"><span class="eyebrow">Link unavailable</span><h1>We couldn’t open this workspace.</h1><p id="error-message"></p><a class="button button-dark" href="/">Return home</a></div>';set('#error-message',err.message||'The link may have expired or been revoked.');}
     window.scrollTo({top:0,behavior:'instant'});
+    const heading=app.querySelector('h1');if(heading){heading.tabIndex=-1;heading.focus({preventScroll:true});}
   }
-  window.addEventListener('hashchange',()=>{const token=tokenFromHash();if(token)loadToken(token);else if(!draft)landing();});
+  window.addEventListener('hashchange',()=>{const token=tokenFromHash();if(token){if(token!==currentToken)loadToken(token);}else if(currentToken){currentToken=null;issuedLinks=[];draft=undefined;landing();}});
   const token=tokenFromHash();if(token)loadToken(token);else landing();
 })();
