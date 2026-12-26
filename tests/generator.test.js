@@ -30,8 +30,7 @@ test('each role family has a publishable scenario', () => {
   assert.equal(scenarios.length, 5);
   assert.equal(new Set(scenarios.map(draft => draft.task)).size, 5);
   assert.ok(scenarios.every(draft => draft.rubric.length === 5));
-  const unknown = templateDraft({ ...base, roleFamily: 'not-a-family' });
-  assert.match(unknown.context, /12 vocal users/);
+  assert.throws(() => templateDraft({ ...base, roleFamily: 'not-a-family' }), /Unknown role family/);
 });
 
 test('generator makes no AI request when unconfigured', async () => {
