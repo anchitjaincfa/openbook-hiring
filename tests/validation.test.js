@@ -12,6 +12,7 @@ const input = {
 
 test('job description and role family are bounded', () => {
   assert.throws(() => validateInput({ ...input, jd: 'short' }), InputError);
+  assert.throws(() => validateInput({ ...input, jd: 'x'.repeat(6001) }), InputError);
   assert.throws(() => validateInput({ ...input, roleFamily: 'unknown' }), InputError);
   assert.deepEqual(validateInput(input).skills, ['research', 'prioritization']);
 });
@@ -28,20 +29,26 @@ test('published draft validation strips unexpected fields and requires unique ru
   }), InputError);
 });
 
-test('candidate submission bounds prompt and caught issue logs', () => {
+test('candidate submission bounds response, prompt, and caught issue logs', () => {
   const submitted = validateSubmission({
     response: 'I would test activation against a fresh cohort and check the biased survey sample.',
     promptLog: ['Asked AI for alternatives'],
     caughtIssues: ['Survey respondents are not representative']
   });
   assert.equal(submitted.promptLog.length, 1);
+  assert.throws(() => validateSubmission({ response: 'x'.repeat(20001), promptLog: [], caughtIssues: [] }), InputError);
   assert.throws(() => validateSubmission({ response: submitted.response, promptLog: Array(21).fill('prompt'), caughtIssues: [] }), InputError);
+  assert.throws(() => validateSubmission({ response: submitted.response, promptLog: [], caughtIssues: Array(11).fill('issue') }), InputError);
+  assert.throws(() => validateSubmission({ response: submitted.response, promptLog: ['x'.repeat(1001)], caughtIssues: [] }), InputError);
 });
 
-test('review scores require one independent evidence note per criterion', () => {
+test('review scores require integer anchors and independent evidence', () => {
   const rubric = templateDraft(input).rubric;
   const scores = rubric.map(item => ({ criterionId: item.id, score: 3, evidence: 'The candidate cited a specific observation.' }));
   assert.equal(validateScores(scores, rubric).length, 5);
   assert.throws(() => validateScores(scores.map((item, i) => i === 1 ? { ...item, criterionId: scores[0].criterionId } : item), rubric), InputError);
   assert.throws(() => validateScores(scores.map((item, i) => i === 1 ? { ...item, evidence: 'vague' } : item), rubric), InputError);
+  for (const invalid of [0, 5, 2.5, '3', NaN]) {
+    assert.throws(() => validateScores(scores.map((item, i) => i === 1 ? { ...item, score: invalid } : item), rubric), InputError);
+  }
 });
