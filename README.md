@@ -15,14 +15,14 @@ Prompt and error-catch statistics are **candidate-reported**. This app does not 
 
 ## Development and deployment
 
-The repository uses a static frontend and Vercel Node functions. Data is held in a private Vercel Blob store. Node.js 22 is required.
+The repository uses a static frontend and Vercel Node functions. Data is held in private Vercel Blob stores. Node.js 22 is required.
 
-Set up a Vercel project connected to this private repository and connect a **private** Vercel Blob store to the project. The store connection injects `BLOB_READ_WRITE_TOKEN` into Vercel environments. Keep preview and production stores separate. AI-assisted draft generation is optional; when it is unavailable, the app labels drafts from curated templates. Never commit credentials.
+Connect this private repository to a Vercel project. Create a private Blob store for Preview and another for Production. Scope each store's `BLOB_READ_WRITE_TOKEN` to its respective Vercel environment, and verify Preview cannot access Production data. Never commit credentials. AI-assisted draft generation is optional; when it is unavailable, the app labels drafts from curated templates.
 
-Run `npm ci` and `npm test` in a disposable cloud environment. GitHub Actions runs the same checks on pull requests. No local checkout is required.
+Run `npm install --ignore-scripts --no-audit` and `npm test` in a disposable cloud environment. GitHub Actions runs the same checks on pull requests. No local checkout is required. Package versions should be pinned until a lockfile is committed.
 
 ## Security and release limits
 
-Capability links are secrets. Share them only with their intended manager, candidate, or reviewer. Backend checks scope, role, and expiry on every action. The browser must never receive private Blob URLs, answer keys on candidate routes, or reviewer notes before submission.
+Capability links are secrets. Share them only with their intended manager, candidate, or reviewer. Backend checks scope, role, and expiry on every action. The browser must never receive private Blob URLs or candidate-facing answer keys. Reviewers cannot see another reviewer's scores or notes until they submit their own; candidates never see them.
 
 Use synthetic candidate data in previews. Before using this with real applicants, complete a privacy/retention policy, accessibility review, and legal review of employment use. Confirm the hosting plan permits the intended commercial use.
