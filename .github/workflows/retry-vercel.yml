@@ -1,0 +1,80 @@
+name: Retry final Vercel deployment
+on:
+  schedule:
+    - cron: '17 2 27-29 12 *'
+  workflow_dispatch:
+permissions:
+  contents: write
+  statuses: read
+concurrency:
+  group: final-vercel-retry
+  cancel-in-progress: false
+jobs:
+  retry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check retry date
+        id: gate
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT_NAME" = workflow_dispatch ]; then
+            echo 'run=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          case "$(date -u +%Y-%m-%d)" in
+            2026-12-27|2026-12-28|2026-12-29) echo 'run=true' >> "$GITHUB_OUTPUT" ;;
+          esac
+      - uses: actions/checkout@v4
+        if: steps.gate.outputs.run == 'true'
+        with:
+          ref: main
+          fetch-depth: 1
+      - name: Trigger and verify production deployment
+        if: steps.gate.outputs.run == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=final-vercel-deploy-verified
+          url=https://openbook-hiring.vercel.app/app.js
+          get_state() {
+            gh api "repos/$GITHUB_REPOSITORY/commits/$1/status" \
+              --jq '[.statuses[] | select(.context == "Vercel") | .state][0] // "none"'
+          }
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+            echo "Final production deployment was already verified."
+            exit 0
+          fi
+          desired=$(sha256sum app.js | cut -d ' ' -f1)
+          sha=$(git rev-parse HEAD)
+          state=$(get_state "$sha")
+          case "$state" in
+            success|pending) echo "Current main commit is $state; checking its deployment." ;;
+            failure|error|none)
+              git config user.name anchitjaincfa
+              git config user.email 173566210+anchitjaincfa@users.noreply.github.com
+              git commit --allow-empty -m 'chore: retry final Vercel deployment'
+              git push origin HEAD:main
+              sha=$(git rev-parse HEAD) ;;
+            *) echo "Unexpected Vercel status: $state"; exit 1 ;;
+          esac
+          for i in $(seq 1 60); do
+            state=$(get_state "$sha") || state=unknown
+            live=$(curl -fsSL --max-time 10 "$url" | sha256sum | cut -d ' ' -f1) || live=unknown
+            if [ "$live" = "$desired" ] && [ "$state" = success ]; then
+              git tag "$tag"
+              git push origin "refs/tags/$tag"
+              echo "Final source is live on the production domain."
+              exit 0
+            fi
+            if [ "$state" = failure ] || [ "$state" = error ]; then
+              echo "Vercel deployment failed: $state"
+              exit 1
+            fi
+            sleep 15
+          done
+          echo "Timed out waiting for production to serve final source."
+          exit 1
