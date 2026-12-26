@@ -20,6 +20,10 @@ function harness() {
     },
     async scan(prefix) {
       return [...records.entries()].filter(([path]) => path.startsWith(prefix)).map(([, value]) => structuredClone(value));
+    },
+    async latest(prefix) {
+      const first = [...records.entries()].filter(([path]) => path.startsWith(prefix)).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)[0];
+      return first ? structuredClone(first[1]) : null;
     }
   };
   const random = {
@@ -163,4 +167,76 @@ test('concurrent duplicate writes produce one winner and one conflict', async ()
   const scores = draft.rubric.map(item => ({ criterionId: item.id, score: 3, evidence: 'Candidate cited a concrete observation and check.' }));
   const reviews = await Promise.all([call({ action: 'score', token: reviewerToken, scores }), call({ action: 'score', token: reviewerToken, scores: scores.map(item => ({ ...item, score: 4 })) })]);
   assert.deepEqual(reviews.map(result => result.status).sort(), [200, 409]);
+});
+
+test('autosave is time bounded and finalize uses the latest pre-deadline snapshot', async () => {
+  const { call, advance, records } = harness();
+  const publication = await call({ action: 'publish', draft, creatorKey: 'test-secret' });
+  assert.equal(publication.status, 200);
+  const invited = await call({ action: 'invite', token: publication.body.managerToken, candidateName: 'Sample candidate', reviewerNames: ['Ari'] });
+  assert.equal(invited.status, 200);
+  const candidateToken = tokenFrom(invited.body.candidateUrl);
+  const first = 'First draft: I would inspect the checkout failures and health check scope.';
+  const latest = 'Latest draft: I would also verify retry behavior and idempotency.';
+  assert.equal((await call({ action: 'autosave', token: candidateToken, response: first, revision: 1 })).status, 409);
+  assert.equal((await call({ action: 'start', token: candidateToken })).status, 200);
+  advance(60_000);
+  assert.equal((await call({ action: 'autosave', token: candidateToken, response: first, revision: 1 })).status, 200);
+  advance(60_000);
+  assert.equal((await call({ action: 'autosave', token: candidateToken, response: latest, revision: 2 })).status, 200);
+  const inProgress = await call(null, candidateToken);
+  assert.equal(inProgress.body.candidate.draft.response, latest);
+  assert.equal([...records.keys()].filter(path => path.startsWith('drafts/')).length, 2);
+  advance(43 * 60_000 + 1);
+  assert.equal((await call({ action: 'autosave', token: candidateToken, response: 'After deadline', revision: 3 })).status, 409);
+  assert.equal((await call({ action: 'finalize', token: candidateToken })).status, 409);
+  advance(119_998);
+  assert.equal((await call({ action: 'finalize', token: candidateToken })).status, 409);
+  advance(2);
+  const finalized = await call({ action: 'finalize', token: candidateToken, response: 'Forged late response' });
+  assert.equal(finalized.status, 200);
+  assert.equal(finalized.body.source, 'autosave');
+  const candidateView = await call(null, candidateToken);
+  assert.equal(candidateView.body.candidate.response, latest);
+  assert.notEqual(candidateView.body.candidate.response, first);
+  assert.notEqual(candidateView.body.candidate.response, 'Forged late response');
+  const submissionPath = [...records.keys()].find(path => path.startsWith('submissions/'));
+  const persisted = structuredClone(records.get(submissionPath));
+  advance(30_000);
+  const retry = await call({ action: 'finalize', token: candidateToken, response: 'Different forged response' });
+  assert.equal(retry.status, 200);
+  assert.equal(retry.body.submittedAt, finalized.body.submittedAt);
+  assert.deepEqual(records.get(submissionPath), persisted);
+  assert.equal([...records.keys()].filter(path => path.startsWith('submissions/')).length, 1);
+});
+
+test('manager and reviewer views auto-finalize eligible saved work', async () => {
+  for (const trigger of ['manager', 'reviewer']) {
+    const { call, advance, records } = harness();
+    const publication = await call({ action: 'publish', draft, creatorKey: 'test-secret' });
+    assert.equal(publication.status, 200);
+    const invited = await call({ action: 'invite', token: publication.body.managerToken, candidateName: 'Sample candidate', reviewerNames: ['Ari'] });
+    assert.equal(invited.status, 200);
+    const candidateToken = tokenFrom(invited.body.candidateUrl);
+    const reviewerToken = tokenFrom(invited.body.reviewerUrls[0].url);
+    const saved = 'Saved work: I would question the green checkout health check and inspect retry behavior.';
+    assert.equal((await call({ action: 'start', token: candidateToken })).status, 200);
+    assert.equal((await call({ action: 'autosave', token: candidateToken, response: saved, revision: 1 })).status, 200);
+    advance(47 * 60_000 - 1);
+    const premature = await call(null, trigger === 'manager' ? publication.body.managerToken : reviewerToken);
+    assert.equal(premature.status, trigger === 'manager' ? 200 : 409);
+    assert.equal([...records.keys()].filter(path => path.startsWith('submissions/')).length, 0);
+    advance(2);
+    const viewed = await call(null, trigger === 'manager' ? publication.body.managerToken : reviewerToken);
+    assert.equal(viewed.status, 200);
+    const persisted = [...records.entries()].filter(([path]) => path.startsWith('submissions/'));
+    assert.equal(persisted.length, 1);
+    assert.equal(persisted[0][1].response, saved);
+    assert.equal(persisted[0][1].source, 'autosave');
+    const response = trigger === 'manager' ? viewed.body.candidates[0].response : viewed.body.candidate.response;
+    assert.equal(response, saved);
+    const candidateView = await call(null, candidateToken);
+    assert.equal(candidateView.body.candidate.submissionSource, 'autosave');
+    assert.equal(candidateView.body.candidate.response, saved);
+  }
 });
