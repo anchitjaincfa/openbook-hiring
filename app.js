@@ -54,7 +54,7 @@
   };
   function landing() {
     clearInterval(timerId);
-    app.innerHTML = `<section class="hero"><div><span class="eyebrow">A better signal for modern hiring</span><h1>Hire for <em>judgment,</em> not memorization.</h1><p>Turn a job description into a fair 45-minute, AI-allowed work sample. See how candidates reason, check their tools, and handle a real-world wrinkle.</p><div class="hero-actions"><a class="button button-primary" href="#create">Create an assessment <span aria-hidden="true">↗</span></a><a class="text-link" href="#how-it-works">See how it works →</a></div></div><div class="hero-preview" aria-hidden="true"><div class="preview-card"><div class="preview-top"><span class="preview-title">Assessment blueprint</span><span class="mini-badge">45 min · AI allowed</span></div><h3>Product Operations Lead</h3><p>A real task, with the right amount of ambiguity.</p><div class="preview-divider"></div><div class="preview-list"><div class="preview-row"><span>✓</span> One focused work sample</div><div class="preview-row"><span>✓</span> Five anchored scoring criteria</div><div class="preview-row"><span>✓</span> Live follow-up questions</div></div><div class="preview-stat"><span>Signals beyond the final answer</span><strong>01—05</strong></div></div></div></section>
+    app.innerHTML = `<section class="hero"><div><span class="eyebrow">A better signal for modern hiring</span><h1>Hire for <em>judgment,</em> not memorization.</h1><p>Turn a job description into a fair 45-minute, AI-allowed work sample. See how candidates reason, check their tools, and handle a real-world wrinkle.</p><div class="hero-actions"><a class="button button-primary" href="#create">Create an assessment <span aria-hidden="true">↗</span></a><button class="button button-outline" id="sample-button" type="button">Explore sample</button><a class="text-link" href="#how-it-works">See how it works →</a></div></div><div class="hero-preview" aria-hidden="true"><div class="preview-card"><div class="preview-top"><span class="preview-title">Assessment blueprint</span><span class="mini-badge">45 min · AI allowed</span></div><h3>Product Operations Lead</h3><p>A real task, with the right amount of ambiguity.</p><div class="preview-divider"></div><div class="preview-list"><div class="preview-row"><span>✓</span> One focused work sample</div><div class="preview-row"><span>✓</span> Five anchored scoring criteria</div><div class="preview-row"><span>✓</span> Live follow-up questions</div></div><div class="preview-stat"><span>Signals beyond the final answer</span><strong>01—05</strong></div></div></div></section>
     <div class="benefit-strip"><span><b>↗</b> Same task for every candidate</span><span><b>✳</b> AI use stays in the open</span><span><b>◈</b> Independent team scoring</span></div>
     <section class="workspace" id="create"><div class="section-heading"><div><span class="eyebrow">Build an assessment</span><h2>Start with the role.</h2><p>Paste the job description. We’ll turn it into a draft you can edit before candidates see it.</p></div><span class="step-pill"><b>1</b> Role details</span></div>
     <form class="form-card" id="create-form"><div class="form-grid">
@@ -65,6 +65,7 @@
     <div class="field field-full"><label for="skills">Skills to observe</label><input id="skills" name="skills" placeholder="e.g. prioritization, analytical thinking, clear communication" maxlength="500"><small>Separate skills with commas. You can refine the rubric in the next step.</small></div></div>
     <div class="form-footer"><p>45 minutes · Open book · AI allowed · Manager-reviewed before publishing</p><button class="button button-dark" type="submit">Generate draft <span aria-hidden="true">→</span></button></div></form></section>
     <section class="how-section" id="how-it-works"><div class="section-heading"><div><span class="eyebrow">The process</span><h2>Designed for useful evidence.</h2></div></div><div class="how-grid"><div class="how-card"><span class="number">01</span><h3>Shape the work sample</h3><p>Review and edit the task, live questions, and scoring rubric before publishing.</p></div><div class="how-card"><span class="number">02</span><h3>Let candidates use AI</h3><p>They complete the same timed task and report the prompts and tools they chose.</p></div><div class="how-card"><span class="number">03</span><h3>Compare team evidence</h3><p>Reviewers score independently. See agreements, gaps, and concrete examples together.</p></div></div></section>`;
+    app.querySelector('#sample-button').addEventListener('click',demo);
     app.querySelector('#create-form').addEventListener('submit', async (event) => {
       event.preventDefault();
       const form=event.currentTarget, button=form.querySelector('button[type=submit]');
@@ -73,6 +74,32 @@
       if(body.jd.length<80){showToast('Add a little more detail to the job description.');return;}
       await busy(button, async()=>{const result=await api(body);draft=result.draft;renderDraft();});
     });
+  }
+  function demo() {
+    clearInterval(timerId);currentToken=null;
+    app.innerHTML=\`<div class="app-view"><div class="view-header"><div><span class="eyebrow">Read-only sample</span><h1>See the whole signal.</h1><p>A synthetic example shows what managers, candidates, and reviewers see. No access code needed.</p></div><button class="button button-outline" id="sample-back">← Back to builder</button></div><div class="demo-tabs" role="tablist" aria-label="Sample views"><button type="button" class="demo-tab active" data-demo="manager" role="tab" aria-selected="true">Manager</button><button type="button" class="demo-tab" data-demo="candidate" role="tab" aria-selected="false">Candidate</button><button type="button" class="demo-tab" data-demo="reviewer" role="tab" aria-selected="false">Reviewer</button></div><div id="demo-content"></div></div>\`;
+    const content=app.querySelector('#demo-content');
+    const show=(role)=>{
+      content.replaceChildren();
+      const heading=panel(role==='manager'?'Published assessment':role==='candidate'?'45-minute work sample':'Independent scorecard');
+      heading.append(node('span','badge badge-orange',role==='manager'?'Template draft · published':role==='candidate'?'AI allowed · open book':'Synthetic example'));
+      heading.append(node('p','','Product Operations Lead — A customer onboarding backlog has grown 35% in four weeks. Review the fictional support notes and propose a two-week plan to reduce time to first value. Name your assumptions and one metric you would monitor.'));
+      const del=node('div','surface-soft');del.append(node('strong','','Deliverables'));list(del,['A one-page priority plan','Three experiments with success measures','One risk and a mitigation']);heading.append(del);content.append(heading);
+      if(role==='manager'){
+        const questions=panel('Fixed live follow-up questions');list(questions,['Which assumption is most likely to change your plan?','What would you do if your first experiment missed its target?'],true);content.append(questions);
+        const score=panel('Team rubric · example');const bars=node('div','rubric-bars');[['Problem framing',3.5],['Practical prioritization',3],['AI judgment',3.5],['Error detection',2.5],['Communication',4]].forEach(([name,value])=>{const row=node('div','rubric-row'),track=node('div','bar-track'),fill=node('div','bar-fill');fill.style.width=(value/4*100)+'%';track.append(fill);row.append(node('span','',name),track,node('span','',value.toFixed(1)));bars.append(row);});score.append(bars,node('p','small','Two independent reviewers · one disagreement to discuss'));content.append(score);
+      }else if(role==='candidate'){
+        const answer=panel('Candidate response · example');answer.append(node('p','','I would start by segmenting the backlog by customer stage and source, then pick one reversible workflow change. I would ask AI to summarize themes, verify each theme against the source notes, and flag missing context before prioritizing.'));content.append(answer);
+        const activity=panel('AI activity · candidate reported');activity.append(node('p','','2 prompts logged · 1 issue caught. These counts are self-reported.'));content.append(activity);
+      }else{
+        const answer=panel('Candidate response and evidence');answer.append(node('p','','The candidate offers a clear segmentation plan, but gives little evidence for their estimate of impact. Their prompt log shows a useful verification step.'));content.append(answer);
+        const rubric=panel('Score each criterion from 1 to 4');list(rubric,['Problem framing — 4/4: defines a measurable bottleneck','Practical prioritization — 3/4: plausible sequence, impact estimate needs support','AI judgment — 4/4: checks generated themes against source notes']);content.append(rubric);
+      }
+      app.querySelectorAll('.demo-tab').forEach(tab=>{const active=tab.dataset.demo===role;tab.classList.toggle('active',active);tab.setAttribute('aria-selected',String(active));});
+    };
+    app.querySelectorAll('.demo-tab').forEach(tab=>tab.addEventListener('click',()=>show(tab.dataset.demo)));
+    app.querySelector('#sample-back').addEventListener('click',()=>{landing();window.scrollTo({top:0,behavior:'smooth'});});
+    show('manager');const h=app.querySelector('h1');h.tabIndex=-1;h.focus({preventScroll:true});window.scrollTo({top:0,behavior:'instant'});
   }
   function editField(parent,label,key,opts={}) {
     const wrap=node('div','field'+(opts.full?' field-full':'')), id='edit-'+key, lab=node('label','',label), input=node(opts.multi?'textarea':'input');
