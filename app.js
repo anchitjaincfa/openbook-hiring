@@ -252,7 +252,7 @@
       const payload=snapshot(),serialized=JSON.stringify(payload);
       if(!payload.response.trim()&&!payload.promptLog.length&&!payload.caughtIssues.length&&!lastSavedPayload&&!pendingPayloads.size)return Promise.resolve();
       if(payload.promptLog.length>20||payload.caughtIssues.length>10||payload.caughtIssues.some(x=>x.length>500)){saveStatus.textContent='Use up to 20 prompts and 10 issues of 500 characters each.';return Promise.resolve();}
-      if(serialized===lastSavedPayload||pendingPayloads.has(serialized))return Promise.resolve();
+      if(serialized===lastSavedPayload||(!urgent&&pendingPayloads.has(serialized)))return Promise.resolve();
       const elapsed=Date.now()-lastSaveAttemptAt;
       if(!urgent&&elapsed<15000){clearTimeout(saveTimer);saveTimer=setTimeout(()=>saveDraft(),15000-elapsed);return Promise.resolve();}
       if(nextRevision>300){saveStatus.textContent='Save limit reached. Submit your work before time ends.';return Promise.resolve();}
