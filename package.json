@@ -1,0 +1,14 @@
+{
+  "name": "openbook-hiring",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "test": "node --test",
+    "check": "node --check api/index.js && node --check lib/validation.js && node --check lib/generator.js && node --check lib/storage.js"
+  },
+  "dependencies": {
+    "@vercel/blob": "^3.0.0"
+  }
+}
