@@ -20,6 +20,10 @@ function harness() {
     },
     async scan(prefix) {
       return [...records.entries()].filter(([path]) => path.startsWith(prefix)).map(([, value]) => structuredClone(value));
+    },
+    async latest(prefix) {
+      const first = [...records.entries()].filter(([path]) => path.startsWith(prefix)).sort(([a], [b]) => a.localeCompare(b))[0];
+      return first ? structuredClone(first[1]) : null;
     }
   };
   const random = {
