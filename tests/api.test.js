@@ -244,3 +244,26 @@ test('manager and reviewer views auto-finalize eligible saved work', async () =>
     assert.equal(candidateView.body.candidate.response, saved);
   }
 });
+
+test('an empty latest autosave never revives older deleted work', async () => {
+  const { call, advance, records } = harness();
+  const publication = await call({ action: 'publish', draft, creatorKey: 'test-secret' });
+  assert.equal(publication.status, 200);
+  const invited = await call({ action: 'invite', token: publication.body.managerToken, candidateName: 'Sample candidate', reviewerNames: ['Ari'] });
+  assert.equal(invited.status, 200);
+  const token = tokenFrom(invited.body.candidateUrl);
+  assert.equal((await call({ action: 'start', token })).status, 200);
+  const older = 'Older draft: I would investigate checkout retries and idempotency.';
+  assert.equal((await call({ action: 'autosave', token, response: older, revision: 1 })).status, 200);
+  advance(1);
+  assert.equal((await call({ action: 'autosave', token, response: '', revision: 2 })).status, 200);
+  assert.equal((await call(null, token)).body.candidate.draft.response, '');
+  advance(47 * 60_000);
+  const finalized = await call({ action: 'finalize', token });
+  assert.equal(finalized.status, 200);
+  assert.equal(finalized.body.source, 'autosave');
+  const submissions = [...records.entries()].filter(([path]) => path.startsWith('submissions/'));
+  assert.equal(submissions.length, 1);
+  assert.equal(submissions[0][1].response, '');
+  assert.notEqual(submissions[0][1].response, older);
+});
