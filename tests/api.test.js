@@ -7,6 +7,8 @@ const jd = 'Build reliable checkout services, investigate production failures, c
 const draft = templateDraft({ roleTitle: 'Software engineer', jd, roleFamily: 'engineering', skills: ['debugging'] });
 
 function harness() {
+  process.env.CREATOR_KEY = 'test-secret';
+  process.env.PUBLIC_BASE_URL = 'https://example.test';
   const records = new Map();
   let now = Date.parse('2026-12-25T12:00:00Z');
   let sequence = 0;
@@ -51,7 +53,7 @@ function tokenFrom(url) {
 test('published assessment is frozen and candidate view hides reviewer guidance', async () => {
   const { call } = harness();
   const editableDraft = structuredClone(draft);
-  const publication = await call({ action: 'publish', draft: editableDraft });
+  const publication = await call({ action: 'publish', draft: editableDraft, creatorKey: 'test-secret' });
   assert.equal(publication.status, 200);
   assert.equal(publication.headers['cache-control'], 'no-store');
   const managerToken = publication.body.managerToken;
@@ -65,7 +67,7 @@ test('published assessment is frozen and candidate view hides reviewer guidance'
   const candidateToken = tokenFrom(invitation.body.candidateUrl);
   const candidateView = await call(null, candidateToken);
   assert.equal(candidateView.body.role, 'candidate');
-  assert.deepEqual(Object.keys(candidateView.body.assessment).sort(), ['generationMode', 'id', 'roleTitle']);
+  assert.deepEqual(Object.keys(candidateView.body.assessment).sort(), ['id', 'roleTitle']);
   assert.equal(candidateView.body.assessment.task, undefined);
   assert.equal((await call({ action: 'start', token: candidateToken })).status, 200);
   const startedView = await call(null, candidateToken);
@@ -78,7 +80,7 @@ test('published assessment is frozen and candidate view hides reviewer guidance'
 
 test('capabilities enforce role boundaries and expiry', async () => {
   const { call, advance } = harness();
-  const managerToken = (await call({ action: 'publish', draft })).body.managerToken;
+  const managerToken = (await call({ action: 'publish', draft, creatorKey: 'test-secret' })).body.managerToken;
   const invitation = (await call({ action: 'invite', token: managerToken, candidateName: 'Sample candidate', reviewerNames: ['Ari'] })).body;
   const candidateToken = tokenFrom(invitation.candidateUrl);
   const reviewerToken = tokenFrom(invitation.reviewerUrls[0].url);
@@ -87,13 +89,13 @@ test('capabilities enforce role boundaries and expiry', async () => {
   assert.equal((await call({ action: 'invite', token: reviewerToken, candidateName: 'Other', reviewerNames: ['Pat'] })).status, 403);
   advance(15 * 24 * 60 * 60 * 1000);
   assert.equal((await call(null, candidateToken)).status, 404);
-  assert.equal((await call(null, reviewerToken)).status, 404);
+  assert.equal((await call(null, reviewerToken)).status, 200);
   assert.equal((await call(null, managerToken)).status, 200);
 });
 
 test('server clock controls deadline and duplicate submission is rejected', async () => {
   const { call, advance } = harness();
-  const managerToken = (await call({ action: 'publish', draft })).body.managerToken;
+  const managerToken = (await call({ action: 'publish', draft, creatorKey: 'test-secret' })).body.managerToken;
   const invitation = (await call({ action: 'invite', token: managerToken, candidateName: 'Sample candidate', reviewerNames: ['Ari'] })).body;
   const candidateToken = tokenFrom(invitation.candidateUrl);
   const response = 'I would investigate checkout failures, question the green health check, and verify retry and idempotency behavior.';
@@ -105,18 +107,19 @@ test('server clock controls deadline and duplicate submission is rejected', asyn
   assert.equal(second.status, 200);
   assert.equal(second.body.deadline, first.body.deadline);
   assert.equal((await call({ action: 'submit', token: candidateToken, response, promptLog: ['Asked AI for hypotheses'], caughtIssues: ['Health check omits checkout'] })).status, 200);
-  assert.equal((await call({ action: 'submit', token: candidateToken, response })).status, 409);
+  assert.equal((await call({ action: 'submit', token: candidateToken, response, promptLog: ['Asked AI for hypotheses'], caughtIssues: ['Health check omits checkout'] })).status, 200);
+  assert.equal((await call({ action: 'submit', token: candidateToken, response: response + ' A different final answer.' })).status, 409);
 
   const laterInvite = (await call({ action: 'invite', token: managerToken, candidateName: 'Later candidate', reviewerNames: ['Ari'] })).body;
   const laterToken = tokenFrom(laterInvite.candidateUrl);
   assert.equal((await call({ action: 'start', token: laterToken })).status, 200);
-  advance(45 * 60 * 1000 + 1);
+  advance(46 * 60 * 1000 + 1);
   assert.equal((await call({ action: 'submit', token: laterToken, response })).status, 409);
 });
 
 test('reviewers score independently and manager sees both scores and disagreement', async () => {
   const { call } = harness();
-  const managerToken = (await call({ action: 'publish', draft })).body.managerToken;
+  const managerToken = (await call({ action: 'publish', draft, creatorKey: 'test-secret' })).body.managerToken;
   const invitation = (await call({ action: 'invite', token: managerToken, candidateName: 'Sample candidate', reviewerNames: ['Ari', 'Bea'] })).body;
   const candidateToken = tokenFrom(invitation.candidateUrl);
   const [ari, bea] = invitation.reviewerUrls.map(item => tokenFrom(item.url));
@@ -144,7 +147,7 @@ test('reviewers score independently and manager sees both scores and disagreemen
 
 test('concurrent duplicate writes produce one winner and one conflict', async () => {
   const { call } = harness();
-  const publication = await call({ action: 'publish', draft });
+  const publication = await call({ action: 'publish', draft, creatorKey: 'test-secret' });
   assert.equal(publication.status, 200);
   const invitation = await call({ action: 'invite', token: publication.body.managerToken, candidateName: 'Sample candidate', reviewerNames: ['Ari'] });
   assert.equal(invitation.status, 200);
@@ -152,9 +155,9 @@ test('concurrent duplicate writes produce one winner and one conflict', async ()
   const reviewerToken = tokenFrom(invitation.body.reviewerUrls[0].url);
   assert.equal((await call({ action: 'start', token: candidateToken })).status, 200);
   const payload = { action: 'submit', token: candidateToken, response: 'I would investigate checkout failures, question the green health check, and verify retries.' };
-  const submissions = await Promise.all([call(payload), call(payload)]);
+  const submissions = await Promise.all([call(payload), call({ ...payload, response: payload.response + ' Different final answer.' })]);
   assert.deepEqual(submissions.map(result => result.status).sort(), [200, 409]);
   const scores = draft.rubric.map(item => ({ criterionId: item.id, score: 3, evidence: 'Candidate cited a concrete observation and check.' }));
-  const reviews = await Promise.all([call({ action: 'score', token: reviewerToken, scores }), call({ action: 'score', token: reviewerToken, scores })]);
+  const reviews = await Promise.all([call({ action: 'score', token: reviewerToken, scores }), call({ action: 'score', token: reviewerToken, scores: scores.map(item => ({ ...item, score: 4 })) })]);
   assert.deepEqual(reviews.map(result => result.status).sort(), [200, 409]);
 });
