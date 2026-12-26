@@ -77,7 +77,7 @@
   }
   function demo() {
     clearInterval(timerId);currentToken=null;
-    app.innerHTML=\`<div class="app-view"><div class="view-header"><div><span class="eyebrow">Read-only sample</span><h1>See the whole signal.</h1><p>A synthetic example shows what managers, candidates, and reviewers see. No access code needed.</p></div><button class="button button-outline" id="sample-back">← Back to builder</button></div><div class="demo-tabs" role="tablist" aria-label="Sample views"><button type="button" class="demo-tab active" data-demo="manager" role="tab" aria-selected="true">Manager</button><button type="button" class="demo-tab" data-demo="candidate" role="tab" aria-selected="false">Candidate</button><button type="button" class="demo-tab" data-demo="reviewer" role="tab" aria-selected="false">Reviewer</button></div><div id="demo-content"></div></div>\`;
+    app.innerHTML=`<div class="app-view"><div class="view-header"><div><span class="eyebrow">Read-only sample</span><h1>See the whole signal.</h1><p>A synthetic example shows what managers, candidates, and reviewers see. No access code needed.</p></div><button class="button button-outline" id="sample-back">← Back to builder</button></div><div class="demo-tabs" role="tablist" aria-label="Sample views"><button type="button" class="demo-tab active" data-demo="manager" role="tab" aria-selected="true">Manager</button><button type="button" class="demo-tab" data-demo="candidate" role="tab" aria-selected="false">Candidate</button><button type="button" class="demo-tab" data-demo="reviewer" role="tab" aria-selected="false">Reviewer</button></div><div id="demo-content"></div></div>`;
     const content=app.querySelector('#demo-content');
     const show=(role)=>{
       content.replaceChildren();
