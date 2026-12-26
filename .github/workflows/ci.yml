@@ -21,6 +21,7 @@ jobs:
         run: npm install --ignore-scripts --no-audit
       - name: Check JavaScript syntax
         run: |
+          set -o pipefail
           node --check app.js
           find api lib tests -name '*.js' -type f -print0 | xargs -0 -n1 node --check
       - name: Run tests
