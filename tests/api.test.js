@@ -269,7 +269,7 @@ test('an empty latest autosave never revives older deleted work', async () => {
 });
 
 test('stale cross-tab autosave cannot supersede newer work', async () => {
-  const { call, records } = harness();
+  const { call, advance, records } = harness();
   const publication = await call({ action: 'publish', draft, creatorKey: 'test-secret' });
   assert.equal(publication.status, 200);
   const invited = await call({ action: 'invite', token: publication.body.managerToken, candidateName: 'Sample candidate', reviewerNames: ['Ari'] });
@@ -285,17 +285,25 @@ test('stale cross-tab autosave cannot supersede newer work', async () => {
   assert.deepEqual(results.map(result => result.status).sort(), [200, 409]);
 
   const winner = results[0].status === 200 ? tabA : tabB;
+  const loser = results[0].status === 200 ? tabB : tabA;
+  assert.equal((await call(loser)).status, 409);
+  advance(1);
   const retry = await call(winner);
   assert.equal(retry.status, 200);
   assert.equal(retry.body.savedAt, results.find(result => result.status === 200).body.savedAt);
 
+  const newer = { action: 'autosave', token, revision: 3, expectedPreviousRevision: 2, response: 'Newer current work with verified checkout and retry checks.' };
+  assert.equal((await call(newer)).status, 200);
+  assert.equal((await call(loser)).status, 409);
+  assert.equal((await call(winner)).status, 200);
+  assert.equal((await call({ action: 'autosave', token, revision: 4, response: 'Missing compare-and-save precondition.' })).status, 400);
   const staleHigh = await call({ action: 'autosave', token, revision: 99, expectedPreviousRevision: 1, response: 'Stale tab tries a high revision to overwrite current work.' });
   assert.equal(staleHigh.status, 400);
   const forgedFuture = await call({ action: 'autosave', token, revision: 99, expectedPreviousRevision: 98, response: 'Future revision tries to skip the current snapshot.' });
   assert.equal(forgedFuture.status, 409);
   const current = await call(null, token);
   assert.equal(current.status, 200);
-  assert.equal(current.body.candidate.draft.response, winner.response);
-  assert.equal(current.body.candidate.draft.revision, 2);
-  assert.equal([...records.keys()].filter(path => path.startsWith('drafts/')).length, 2);
+  assert.equal(current.body.candidate.draft.response, newer.response);
+  assert.equal(current.body.candidate.draft.revision, 3);
+  assert.equal([...records.keys()].filter(path => path.startsWith('drafts/')).length, 3);
 });
