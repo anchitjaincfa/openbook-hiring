@@ -135,12 +135,16 @@ export function createHandler({ store = createBlobStore(), clock = () => Date.no
       const invites = await store.scan('invites/' + assessment.id + '/');
       const candidates = await Promise.all(invites.map(async invite => {
         const session = await store.read(sessionPath(invite.candidateId));
-        const submission = await finalizeExpired(invite.candidateId, session);
+        let submission;
+        let finalizationPending = false;
+        try { submission = await finalizeExpired(invite.candidateId, session); }
+        catch { finalizationPending = true; submission = null; }
         const scorecards = await store.scan('scorecards/' + invite.candidateId + '/');
         return {
           id: invite.candidateId, name: invite.candidateName,
           startedAt: session?.startedAt || null, deadline: session?.deadline || null,
           submittedAt: submission?.submittedAt || null,
+          finalizationPending,
           response: submission?.response || null,
           promptLog: submission?.promptLog || [],
           caughtIssues: submission?.caughtIssues || [],
