@@ -9,6 +9,7 @@
     "check": "node --check api/index.js && node --check lib/validation.js && node --check lib/generator.js && node --check lib/storage.js"
   },
   "dependencies": {
-    "@vercel/blob": "3.0.1"
+    "@vercel/blob": "3.0.1",
+    "@vercel/oidc": "6.0.8"
   }
 }
