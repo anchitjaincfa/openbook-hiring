@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f2eb">
+  <meta name="description" content="OpenBook turns a job description into a fair, AI-allowed work sample and a shared hiring rubric.">
+  <title>OpenBook — hiring for judgment</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#app">Skip to content</a>
+  <div class="page-shell">
+    <header class="site-header">
+      <a class="brand" href="/" aria-label="OpenBook home"><span class="brand-mark" aria-hidden="true"><span></span><span></span></span><span>openbook<span class="brand-dot">.</span></span></a>
+      <nav class="top-nav" aria-label="Primary"><a href="/" id="home-link">Workspace</a><a href="#how-it-works" id="how-link">How it works</a></nav>
+      <span class="header-tag"><span class="status-dot"></span> Built for the AI era</span>
+    </header>
+    <main id="app" tabindex="-1" aria-live="polite">
+      <div class="loading-screen"><span class="spinner" aria-hidden="true"></span><p>Opening your workspace…</p></div>
+    </main>
+    <footer class="site-footer">
+      <span class="footer-brand">openbook<span class="brand-dot">.</span></span>
+      <span>A work sample that reveals how people think with AI.</span>
+      <span>Prototype · Use synthetic candidate data</span>
+    </footer>
+  </div>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>
