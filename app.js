@@ -247,46 +247,60 @@
     const storageKey='openbook-draft-'+currentToken;
     let localRecord=null;try{localRecord=JSON.parse(sessionStorage.getItem(storageKey)||'null');}catch{}
     let serverRevision=Number(c.draft?.revision||0),lastSavedPayload='',lastSaveAttemptAt=0,saveConflict=Boolean(localRecord?.conflict),showConflictChoice=()=>{};
-    let saving=false,queued=false,queuedUrgent=false,queuedLeaving=false,savePromise=Promise.resolve();
+    let saving=false,queued=false,queuedUrgent=false,queuedLeaving=false,savePromise=Promise.resolve(),retryTimerId,retryDelay=500;
+    let pendingSave=localRecord?.pending||null;
     const snapshot=()=>({action:'autosave',token:currentToken,response:response.value,promptLog:Array.from(logArea.querySelectorAll('.prompt-row')).map(row=>({tool:row.querySelector('input').value.trim(),prompt:row.querySelector('textarea').value.trim()})).filter(x=>x.tool||x.prompt),caughtIssues:lines(issueInput.value)});
+    const writeLocal=(changes)=>{try{const local=JSON.parse(sessionStorage.getItem(storageKey)||'null')||{response:response.value,issues:issueInput.value,prompts:[]};Object.assign(local,changes);sessionStorage.setItem(storageKey,JSON.stringify(local));}catch{}};
     saveDraft=(urgent=false,leaving=false)=>{
       if(expiryHandled||saveConflict||!document.contains(response))return Promise.resolve();
-      const payload=snapshot(),serialized=JSON.stringify(payload);
-      if(!payload.response.trim()&&!payload.promptLog.length&&!payload.caughtIssues.length&&!lastSavedPayload&&!saving)return Promise.resolve();
-      if(payload.promptLog.length>20||payload.caughtIssues.length>10||payload.caughtIssues.some(x=>x.length>500)){saveStatus.textContent='Use up to 20 prompts and 10 issues of 500 characters each.';return Promise.resolve();}
-      if(serialized===lastSavedPayload&&!saving)return Promise.resolve();
       if(saving){queued=true;queuedUrgent=queuedUrgent||urgent;queuedLeaving=queuedLeaving||leaving;return savePromise;}
-      const elapsed=Date.now()-lastSaveAttemptAt;
-      if(!urgent&&elapsed<15000){clearTimeout(saveTimer);saveTimer=setTimeout(()=>saveDraft(),15000-elapsed);return Promise.resolve();}
-      if(serverRevision>=300){saveStatus.textContent='Save limit reached. Submit your work before time ends.';return Promise.resolve();}
-      saving=true;lastSaveAttemptAt=Date.now();payload.revision=serverRevision+1;payload.expectedPreviousRevision=serverRevision;saveStatus.textContent='Saving work…';
-      try{const local=JSON.parse(sessionStorage.getItem(storageKey)||'null');if(local){local.attemptedRevision=payload.revision;sessionStorage.setItem(storageKey,JSON.stringify(local));}}catch{}
-      savePromise=api(payload,{keepalive:leaving}).then(result=>{
-        serverRevision=Number(result.revision||payload.revision);lastSavedPayload=serialized;
-        try{const local=JSON.parse(sessionStorage.getItem(storageKey)||'null');if(local){local.revision=serverRevision;local.dirty=JSON.stringify(snapshot())!==serialized;local.attemptedRevision=serverRevision;sessionStorage.setItem(storageKey,JSON.stringify(local));}}catch{}
+      let request=pendingSave;
+      if(!request){
+        const payload=snapshot(),serialized=JSON.stringify(payload);
+        if(!payload.response.trim()&&!payload.promptLog.length&&!payload.caughtIssues.length&&!lastSavedPayload)return Promise.resolve();
+        if(payload.promptLog.length>20||payload.caughtIssues.length>10||payload.caughtIssues.some(x=>x.length>500)){saveStatus.textContent='Use up to 20 prompts and 10 issues of 500 characters each.';return Promise.resolve();}
+        if(serialized===lastSavedPayload)return Promise.resolve();
+        const elapsed=Date.now()-lastSaveAttemptAt;
+        if(!urgent&&elapsed<15000){clearTimeout(saveTimer);saveTimer=setTimeout(()=>saveDraft(),15000-elapsed);return Promise.resolve();}
+        if(serverRevision>=300){saveStatus.textContent='Save limit reached. Submit your work before time ends.';return Promise.resolve();}
+        payload.revision=serverRevision+1;payload.expectedPreviousRevision=serverRevision;
+        request={payload,serialized};pendingSave=request;writeLocal({pending:request});
+      }
+      saving=true;lastSaveAttemptAt=Date.now();saveStatus.textContent='Saving work…';
+      savePromise=api(request.payload,{keepalive:leaving}).then(result=>{
+        serverRevision=Number(result.revision||request.payload.revision);lastSavedPayload=request.serialized;pendingSave=null;retryDelay=500;clearTimeout(retryTimerId);
+        const dirty=JSON.stringify(snapshot())!==request.serialized;
+        writeLocal({pending:null,revision:serverRevision,dirty,conflict:false});
         if(document.contains(saveStatus))saveStatus.textContent='Saved at '+fmtDate(result.savedAt);
+        if(dirty){queued=true;queuedUrgent=true;}
       }).catch(err=>{
         if(err.status===409&&!/45-minute window|already submitted/i.test(err.message||'')){
-          saveConflict=true;try{const local=JSON.parse(sessionStorage.getItem(storageKey)||'null');if(local){local.conflict=true;sessionStorage.setItem(storageKey,JSON.stringify(local));}}catch{}
+          pendingSave=null;saveConflict=true;writeLocal({pending:null,conflict:true});
           if(document.contains(saveStatus))saveStatus.textContent='Another tab saved a different draft. Choose which work to keep.';
           view(currentToken).then(fresh=>{if(!document.contains(response))return;remote=fresh.candidate?.draft||remote;serverRevision=Math.max(serverRevision,Number(remote?.revision||0));showConflictChoice();}).catch(()=>showConflictChoice());
-        }else if(document.contains(saveStatus))saveStatus.textContent='Save failed. Keep this tab open; we will retry.';
-        if(err.status===409&&/45-minute window/i.test(err.message||'')&&!document.hidden)visibilityHandler?.();
+        }else if(err.status===400){
+          pendingSave=null;writeLocal({pending:null});
+          if(document.contains(saveStatus))saveStatus.textContent=err.message||'This draft could not be saved. Check its length.';
+        }else{
+          if(document.contains(saveStatus))saveStatus.textContent='Save outcome uncertain. Retrying the same revision…';
+          if(err.status===409&&/45-minute window/i.test(err.message||'')&&!document.hidden)visibilityHandler?.();
+          if(!expiryHandled){clearTimeout(retryTimerId);retryTimerId=setTimeout(()=>saveDraft(true),retryDelay);retryDelay=Math.min(8000,retryDelay*2);}
+        }
       }).finally(()=>{
         saving=false;if(queued&&!saveConflict&&!expiryHandled){const u=queuedUrgent,l=queuedLeaving;queued=false;queuedUrgent=false;queuedLeaving=false;saveDraft(u,l);}
       });
       return savePromise;
     };
-    const persist=()=>{try{sessionStorage.setItem(storageKey,JSON.stringify({response:response.value,issues:issueInput.value,prompts:Array.from(logArea.querySelectorAll('.prompt-row')).map(row=>({tool:row.querySelector('input').value,prompt:row.querySelector('textarea').value})),revision:serverRevision,attemptedRevision:serverRevision+(saving?1:0),dirty:true,conflict:saveConflict}));}catch{}clearTimeout(saveTimer);saveTimer=setTimeout(()=>saveDraft(),2500);};
+    const persist=()=>{writeLocal({response:response.value,issues:issueInput.value,prompts:Array.from(logArea.querySelectorAll('.prompt-row')).map(row=>({tool:row.querySelector('input').value,prompt:row.querySelector('textarea').value})),revision:serverRevision,dirty:true,conflict:saveConflict,pending:pendingSave});clearTimeout(saveTimer);saveTimer=setTimeout(()=>saveDraft(),2500);};
     let remote=c.draft;const saved=localRecord?.dirty?localRecord:remote&&Number(remote.revision||0)>Number(localRecord?.revision||0)?remote:localRecord||remote;
-    if(localRecord?.dirty&&remote&&Number(remote.revision||0)>Number(localRecord.attemptedRevision||0))saveConflict=true;
+    if(localRecord?.dirty&&remote&&Number(remote.revision||0)>Number(localRecord.revision||0))saveConflict=true;
     if(saved){response.value=text(saved.response);issueInput.value=Array.isArray(saved.caughtIssues)?saved.caughtIssues.join('\n'):text(saved.issues);for(const item of saved.prompts||saved.promptLog||[])addRow(item.tool,item.prompt);}
     if(remote)lastSavedPayload=JSON.stringify({action:'autosave',token:currentToken,response:text(remote.response),promptLog:remote.promptLog||[],caughtIssues:remote.caughtIssues||[]});
     showConflictChoice=()=>{
       if(!saveConflict||!document.contains(response)||work.querySelector('.conflict-choice'))return;
       const box=node('div','warning-callout conflict-choice');box.append(node('strong','','Two different drafts need your choice.'),node('p','small','This tab has unsaved work and the server has another version. Choose one before autosave continues. Your timer keeps running.'));
       const keep=node('button','button button-dark','Keep this tab’s work'),useServer=node('button','button button-outline','Load saved draft');keep.type='button';useServer.type='button';useServer.style.marginLeft='8px';
-      keep.addEventListener('click',()=>{saveConflict=false;serverRevision=Math.max(serverRevision,Number(remote?.revision||0));box.remove();persist();saveDraft(true);saveStatus.textContent='Saving selected local work…';});
+      keep.addEventListener('click',()=>{saveConflict=false;pendingSave=null;serverRevision=Math.max(serverRevision,Number(remote?.revision||0));box.remove();persist();saveDraft(true);saveStatus.textContent='Saving selected local work…';});
       useServer.addEventListener('click',()=>{if(!remote)return;response.value=text(remote.response);issueInput.value=lines(remote.caughtIssues).join('\n');logArea.replaceChildren();for(const item of remote.promptLog||[])addRow(item.tool,item.prompt);saveConflict=false;serverRevision=Math.max(serverRevision,Number(remote.revision||0));lastSavedPayload=JSON.stringify(snapshot());try{sessionStorage.removeItem(storageKey);}catch{}box.remove();saveStatus.textContent='Loaded the latest saved draft.';});
       box.append(keep);if(remote)box.append(useServer);work.prepend(box);
     };
