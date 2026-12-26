@@ -181,7 +181,7 @@ test('autosave is time bounded and finalize uses the latest pre-deadline snapsho
   assert.equal((await call({ action: 'autosave', token: candidateToken, response: first, revision: 1 })).status, 409);
   assert.equal((await call({ action: 'start', token: candidateToken })).status, 200);
   advance(60_000);
-  assert.equal((await call({ action: 'autosave', token: candidateToken, response: first })).status, 200);
+  assert.equal((await call({ action: 'autosave', token: candidateToken, response: first, revision: 1 })).status, 200);
   advance(60_000);
   assert.equal((await call({ action: 'autosave', token: candidateToken, response: latest, revision: 2 })).status, 200);
   const inProgress = await call(null, candidateToken);
