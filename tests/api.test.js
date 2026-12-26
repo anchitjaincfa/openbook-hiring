@@ -109,8 +109,8 @@ test('server clock controls deadline and duplicate submission is rejected', asyn
   const second = await call({ action: 'start', token: candidateToken });
   assert.equal(second.status, 200);
   assert.equal(second.body.deadline, first.body.deadline);
-  assert.equal((await call({ action: 'submit', token: candidateToken, response, promptLog: ['Asked AI for hypotheses'], caughtIssues: ['Health check omits checkout'] })).status, 200);
-  assert.equal((await call({ action: 'submit', token: candidateToken, response, promptLog: ['Asked AI for hypotheses'], caughtIssues: ['Health check omits checkout'] })).status, 200);
+  assert.equal((await call({ action: 'submit', token: candidateToken, response, promptLog: [{ tool: 'ChatGPT', prompt: 'Asked AI for hypotheses' }], caughtIssues: ['Health check omits checkout'] })).status, 200);
+  assert.equal((await call({ action: 'submit', token: candidateToken, response, promptLog: [{ tool: 'ChatGPT', prompt: 'Asked AI for hypotheses' }], caughtIssues: ['Health check omits checkout'] })).status, 200);
   assert.equal((await call({ action: 'submit', token: candidateToken, response: response + ' A different final answer.' })).status, 409);
 
   const laterInvite = (await call({ action: 'invite', token: managerToken, candidateName: 'Later candidate', reviewerNames: ['Ari'] })).body;
