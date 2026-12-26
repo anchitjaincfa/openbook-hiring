@@ -28,9 +28,12 @@
     const payload=JSON.stringify(body),bytes=new TextEncoder().encode(payload).length,useKeepalive=Boolean(options.keepalive&&bytes+keepaliveBytes<60000);
     if(useKeepalive)keepaliveBytes+=bytes;
     const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),body.action==='autosave'?7000:15000);
-    let response;try{response=await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json'},body:payload,signal:controller.signal,keepalive:useKeepalive});}catch(err){if(err.name==='AbortError')throw new Error('The request timed out. Please retry.');throw err;}finally{clearTimeout(timeout);if(useKeepalive)keepaliveBytes-=bytes;}
-    let data;
-    try { data = await response.json(); } catch { throw new Error('The server returned an unreadable response.'); }
+    let response,data;
+    try{
+      response=await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json'},body:payload,signal:controller.signal,keepalive:useKeepalive});
+      try{data=await response.json();}catch(err){if(err.name==='AbortError')throw err;throw new Error('The server returned an unreadable response.');}
+    }catch(err){if(err.name==='AbortError')throw new Error('The request timed out. Please retry.');throw err;}
+    finally{clearTimeout(timeout);if(useKeepalive)keepaliveBytes-=bytes;}
     if (!response.ok) {const err=new Error(data.error || data.message || 'The request could not be completed.');err.status=response.status;throw err;}
     return data;
   };
