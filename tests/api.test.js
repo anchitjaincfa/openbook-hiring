@@ -50,11 +50,12 @@ function tokenFrom(url) {
 
 test('published assessment is frozen and candidate view hides reviewer guidance', async () => {
   const { call } = harness();
-  const publication = await call({ action: 'publish', draft });
+  const editableDraft = structuredClone(draft);
+  const publication = await call({ action: 'publish', draft: editableDraft });
   assert.equal(publication.status, 200);
   assert.equal(publication.headers['cache-control'], 'no-store');
   const managerToken = publication.body.managerToken;
-  draft.task = 'Changed after publication';
+  editableDraft.task = 'Changed after publication';
   const managerView = await call(null, managerToken);
   assert.notEqual(managerView.body.assessment.task, 'Changed after publication');
   assert.equal(managerView.body.assessment.version, 1);
