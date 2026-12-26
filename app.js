@@ -3,6 +3,9 @@
   const app = document.getElementById('app');
   const toast = document.getElementById('toast');
   let timerId;
+  let saveTimer;
+  let saveInterval;
+  let finalizationTimer;
   let visibilityHandler;
   let loadSequence=0;
   let draft;
@@ -22,7 +25,7 @@
   const number = (x) => Number.isFinite(Number(x)) ? Number(x) : 0;
   const api = async (body) => {
     const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),15000);
-    let response;try{response=await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:controller.signal});}catch(err){if(err.name==='AbortError')throw new Error('The request timed out. Please retry.');throw err;}finally{clearTimeout(timeout);}
+    let response;try{response=await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:controller.signal,keepalive:body.action==='autosave'});}catch(err){if(err.name==='AbortError')throw new Error('The request timed out. Please retry.');throw err;}finally{clearTimeout(timeout);}
     let data;
     try { data = await response.json(); } catch { throw new Error('The server returned an unreadable response.'); }
     if (!response.ok) throw new Error(data.error || data.message || 'The request could not be completed.');
@@ -221,12 +224,12 @@
     let submitFinal,expiryHandled=false,warnedFive=false,warnedOne=false;
     const updateTimer=()=>{const remaining=Math.max(0,deadline-(serverNow+performance.now()-startPerf));const mins=Math.floor(remaining/60000),secs=Math.floor(remaining%60000/1000);timer.textContent='◷  '+String(mins).padStart(2,'0')+':'+String(secs).padStart(2,'0')+' remaining';timer.classList.toggle('urgent',remaining<300000);
       if(remaining<=300000&&!warnedFive){warnedFive=true;announce.textContent=remaining>240000?'Five minutes remain.':'Less than five minutes remain.';}if(remaining<=60000&&!warnedOne){warnedOne=true;announce.textContent=remaining>45000?'One minute remains.':'Less than one minute remains.';}
-      if(!remaining&&submitFinal&&!expiryHandled){expiryHandled=true;clearInterval(timerId);announce.textContent='Time is up. Submitting your current work.';submitFinal(true);}
+      if(!remaining&&submitFinal&&!expiryHandled){expiryHandled=true;clearInterval(timerId);clearInterval(saveInterval);clearTimeout(saveTimer);announce.textContent='Time is up. Submitting your current work.';submitFinal(true);const activeToken=currentToken;finalizationTimer=setTimeout(()=>{if(activeToken===currentToken)loadToken(activeToken);},65000);}
     };
     const form=panel('Your work');form.append(node('p','','Explain your approach and your final recommendation or deliverable. Your draft stays in this browser tab until submission.'));
     const responseWrap=node('div','field'),lab=node('label','','Your response'),response=node('textarea');response.id='candidate-response';lab.htmlFor=response.id;response.rows=13;response.maxLength=20000;response.required=true;response.placeholder='Write your work here…';responseWrap.append(lab,response);form.append(responseWrap);
     const log=panel('AI prompt and tool log');log.append(node('p','','Optional. List the prompts and tools you used. Counts are candidate-reported, not independently verified.'));
-    const logArea=node('div');log.append(logArea);const addPrompt=node('button','button button-outline','+ Add prompt');addPrompt.type='button';log.append(addPrompt);
+    const logArea=node('div');log.append(logArea);const addPrompt=node('button','button button-outline','+ Add prompt');addPrompt.type='button';const saveStatus=node('p','small muted',c.lastSavedAt?'Last saved '+fmtDate(c.lastSavedAt):'Your work will save automatically.');log.append(addPrompt,saveStatus);
     const issues=panel('Issues you noticed');issues.append(node('p','','Optional. If you found bad data, unclear assumptions, or an AI mistake, describe each issue on a separate line.'));
     const issueWrap=node('div','field'),issueInput=node('textarea');issueInput.rows=4;issueInput.placeholder='One issue per line…';issueInput.maxLength=5000;issueInput.setAttribute('aria-label','Issues noticed');issueWrap.append(issueInput);issues.append(issueWrap);
     const addRow=(tool='',prompt='')=>{
@@ -237,8 +240,11 @@
       row.append(grid,remove);logArea.append(row);t.addEventListener('input',persist);p.addEventListener('input',persist);
     };
     const storageKey='openbook-draft-'+currentToken;
-    const persist=()=>{try{sessionStorage.setItem(storageKey,JSON.stringify({response:response.value,issues:issueInput.value,prompts:Array.from(logArea.querySelectorAll('.prompt-row')).map(row=>({tool:row.querySelector('input').value,prompt:row.querySelector('textarea').value}))}));}catch{}};
-    try{const saved=JSON.parse(sessionStorage.getItem(storageKey)||'null');if(saved){response.value=text(saved.response);issueInput.value=text(saved.issues);for(const item of saved.prompts||[])addRow(item.tool,item.prompt);}}catch{}
+    let saveInFlight=Promise.resolve(),lastSavedPayload='';
+    const snapshot=()=>({action:'autosave',token:currentToken,response:response.value,promptLog:Array.from(logArea.querySelectorAll('.prompt-row')).map(row=>({tool:row.querySelector('input').value.trim(),prompt:row.querySelector('textarea').value.trim()})).filter(x=>x.tool||x.prompt),caughtIssues:lines(issueInput.value)});
+    const saveDraft=()=>{if(expiryHandled||!document.contains(response))return saveInFlight;const payload=snapshot(),serialized=JSON.stringify(payload);if(serialized===lastSavedPayload)return saveInFlight;saveStatus.textContent='Saving work…';saveInFlight=saveInFlight.catch(()=>{}).then(()=>api(payload)).then(result=>{lastSavedPayload=serialized;if(document.contains(saveStatus))saveStatus.textContent='Saved at '+fmtDate(result.savedAt);}).catch(()=>{if(document.contains(saveStatus))saveStatus.textContent='Save failed. Keep this tab open; we will retry.';});return saveInFlight;};
+    const persist=()=>{try{sessionStorage.setItem(storageKey,JSON.stringify({response:response.value,issues:issueInput.value,prompts:Array.from(logArea.querySelectorAll('.prompt-row')).map(row=>({tool:row.querySelector('input').value,prompt:row.querySelector('textarea').value}))}));}catch{}clearTimeout(saveTimer);saveTimer=setTimeout(saveDraft,2500);};
+    try{const local=JSON.parse(sessionStorage.getItem(storageKey)||'null'),saved=local||c.draft;if(saved){response.value=text(saved.response);issueInput.value=Array.isArray(saved.caughtIssues)?saved.caughtIssues.join('\n'):text(saved.issues);for(const item of saved.prompts||saved.promptLog||[])addRow(item.tool,item.prompt);}}catch{if(c.draft){response.value=text(c.draft.response);issueInput.value=lines(c.draft.caughtIssues).join('\n');for(const item of c.draft.promptLog||[])addRow(item.tool,item.prompt);}}
     response.addEventListener('input',persist);issueInput.addEventListener('input',persist);addPrompt.addEventListener('click',()=>{addRow();persist();});
     const submit=node('button','button button-primary','Submit final work →');submit.type='button';submit.style.marginTop='17px';
     let frozenPayload,submitting=false;
@@ -249,14 +255,15 @@
       if(!expiryHandled||auto)frozenPayload=null;
       if(!frozenPayload){const promptLog=Array.from(logArea.querySelectorAll('.prompt-row')).map(row=>({tool:row.querySelector('input').value.trim(),prompt:row.querySelector('textarea').value.trim()})).filter(x=>x.tool||x.prompt);frozenPayload={action:'submit',token:currentToken,response:response.value.trim(),promptLog,caughtIssues:lines(issueInput.value)};}
       if(auto){response.disabled=true;issueInput.disabled=true;addPrompt.disabled=true;logArea.querySelectorAll('input,textarea,button').forEach(x=>x.disabled=true);}
-      submitting=true;await busy(submit,async()=>{await api(frozenPayload);try{sessionStorage.removeItem(storageKey);}catch{}await loadToken(currentToken);showToast('Your response was submitted.');});submitting=false;
+      submitting=true;await busy(submit,async()=>{if(!expiryHandled)await saveDraft();else await saveInFlight;await api(frozenPayload);try{sessionStorage.removeItem(storageKey);}catch{}await loadToken(currentToken);showToast('Your response was submitted.');});submitting=false;
       if(auto&&document.contains(submit))submit.textContent='Retry final submission';
     };
     submit.addEventListener('click',()=>submitFinal(false));
     work.append(form,log,issues,submit);
-    updateTimer();timerId=setInterval(updateTimer,1000);
+    updateTimer();timerId=setInterval(updateTimer,1000);saveInterval=setInterval(saveDraft,15000);
+    response.addEventListener('blur',saveDraft);issueInput.addEventListener('blur',saveDraft);
     if(visibilityHandler)document.removeEventListener('visibilitychange',visibilityHandler);
-    const activeToken=currentToken;visibilityHandler=async()=>{if(document.hidden||activeToken!==currentToken||!document.contains(timer))return;try{const fresh=await view(activeToken);if(activeToken!==currentToken||!document.contains(timer))return;if(fresh.candidate?.submittedAt){loadToken(activeToken);return;}serverNow=new Date(fresh.serverTime||Date.now()).getTime();startPerf=performance.now();deadline=new Date(fresh.candidate?.deadline||c.deadline).getTime();updateTimer();}catch{updateTimer();}};
+    const activeToken=currentToken;visibilityHandler=async()=>{if(activeToken!==currentToken||!document.contains(timer))return;if(document.hidden){saveDraft();return;}try{const fresh=await view(activeToken);if(activeToken!==currentToken||!document.contains(timer))return;if(fresh.candidate?.submittedAt){loadToken(activeToken);return;}serverNow=new Date(fresh.serverTime||Date.now()).getTime();startPerf=performance.now();deadline=new Date(fresh.candidate?.deadline||c.deadline).getTime();updateTimer();}catch{updateTimer();}};
     document.addEventListener('visibilitychange',visibilityHandler);
   }
   function reviewer(data) {
@@ -287,7 +294,7 @@
     else form.addEventListener('submit',async(e)=>{e.preventDefault();const scores=Array.from(rows.querySelectorAll('.score-row')).map(row=>({criterionId:row.dataset.criterionId,score:Number(row.querySelector('select').value),evidence:row.querySelector('textarea').value.trim()}));if(scores.some(s=>!s.score||!s.evidence)){showToast('Score every criterion and include evidence.');return;}await busy(button,async()=>{await api({action:'score',token:currentToken,scores});await loadToken(currentToken);showToast('Scorecard submitted.');});});
   }
   async function loadToken(token) {
-    clearInterval(timerId);if(visibilityHandler){document.removeEventListener('visibilitychange',visibilityHandler);visibilityHandler=null;}const sequence=++loadSequence;if(token!==currentToken){issuedLinks=[];}currentToken=token;app.innerHTML='<div class="loading-screen"><span class="spinner" aria-hidden="true"></span><p>Opening your workspace…</p></div>';
+    clearInterval(timerId);clearInterval(saveInterval);clearTimeout(saveTimer);clearTimeout(finalizationTimer);if(visibilityHandler){document.removeEventListener('visibilitychange',visibilityHandler);visibilityHandler=null;}const sequence=++loadSequence;if(token!==currentToken){issuedLinks=[];}currentToken=token;app.innerHTML='<div class="loading-screen"><span class="spinner" aria-hidden="true"></span><p>Opening your workspace…</p></div>';
     try {const data=await view(token);if(sequence!==loadSequence||currentToken!==token)return;if(data.role==='manager')manager(data);else if(data.role==='candidate')candidate(data);else if(data.role==='reviewer')reviewer(data);else throw new Error('This link has an unknown role.');}
     catch(err){if(sequence!==loadSequence||currentToken!==token)return;app.innerHTML='<div class="error-screen"><span class="eyebrow">Link unavailable</span><h1>We couldn’t open this workspace.</h1><p id="error-message"></p><a class="button button-dark" href="/">Return home</a></div>';set('#error-message',err.message||'The link may have expired or been revoked.');}
     window.scrollTo({top:0,behavior:'instant'});
