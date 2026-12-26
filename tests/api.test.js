@@ -178,6 +178,7 @@ test('autosave is time bounded and finalize uses the latest pre-deadline snapsho
   const candidateToken = tokenFrom(invited.body.candidateUrl);
   const first = 'First draft: I would inspect the checkout failures and health check scope.';
   const latest = 'Latest draft: I would also verify retry behavior and idempotency.';
+  const boundary = 'Deadline draft: I would verify health check scope, retries, and idempotency.';
   assert.equal((await call({ action: 'autosave', token: candidateToken, response: first, revision: 1 })).status, 409);
   assert.equal((await call({ action: 'start', token: candidateToken })).status, 200);
   advance(60_000);
@@ -187,8 +188,10 @@ test('autosave is time bounded and finalize uses the latest pre-deadline snapsho
   const inProgress = await call(null, candidateToken);
   assert.equal(inProgress.body.candidate.draft.response, latest);
   assert.equal([...records.keys()].filter(path => path.startsWith('drafts/')).length, 2);
-  advance(43 * 60_000 + 1);
-  assert.equal((await call({ action: 'autosave', token: candidateToken, response: 'After deadline', revision: 3 })).status, 409);
+  advance(43 * 60_000);
+  assert.equal((await call({ action: 'autosave', token: candidateToken, response: boundary, revision: 3 })).status, 200);
+  advance(1);
+  assert.equal((await call({ action: 'autosave', token: candidateToken, response: 'After deadline', revision: 4 })).status, 409);
   assert.equal((await call({ action: 'finalize', token: candidateToken })).status, 409);
   advance(119_998);
   assert.equal((await call({ action: 'finalize', token: candidateToken })).status, 409);
@@ -197,8 +200,9 @@ test('autosave is time bounded and finalize uses the latest pre-deadline snapsho
   assert.equal(finalized.status, 200);
   assert.equal(finalized.body.source, 'autosave');
   const candidateView = await call(null, candidateToken);
-  assert.equal(candidateView.body.candidate.response, latest);
+  assert.equal(candidateView.body.candidate.response, boundary);
   assert.notEqual(candidateView.body.candidate.response, first);
+  assert.notEqual(candidateView.body.candidate.response, latest);
   assert.notEqual(candidateView.body.candidate.response, 'Forged late response');
   const submissionPath = [...records.keys()].find(path => path.startsWith('submissions/'));
   const persisted = structuredClone(records.get(submissionPath));
