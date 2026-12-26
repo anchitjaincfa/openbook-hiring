@@ -1,9 +1,11 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createBlobStore } from '../lib/storage.js';
 import { generateDraft } from '../lib/generator.js';
 import { InputError, text, stringList, validateDraft, validateInput, validateScores, validateSubmission } from '../lib/validation.js';
 
+export const config = { maxDuration: 60 };
 const durationMs = 45 * 60 * 1000;
+const submissionGraceMs = 60 * 1000;
 const dayMs = 24 * 60 * 60 * 1000;
 const defaultRandom = {
   id: () => randomUUID(),
@@ -25,9 +27,22 @@ function send(res, status, data) {
   res.end(JSON.stringify(data));
 }
 
-function urlFor(req, token) {
-  const base = process.env.PUBLIC_BASE_URL || (process.env.VERCEL_URL ? 'https://' + process.env.VERCEL_URL : 'https://' + req.headers.host);
+function urlFor(token) {
+  const host = process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL;
+  const base = process.env.PUBLIC_BASE_URL || (host && 'https://' + host);
+  if (!base) throw new Error('PUBLIC_BASE_URL is not configured.');
   return base.replace(/\/$/, '') + '/#token=' + encodeURIComponent(token);
+}
+
+function requireCreator(key) {
+  const expected = process.env.CREATOR_KEY;
+  if (!expected) throw new Error('CREATOR_KEY is not configured.');
+  const digest = value => createHash('sha256').update(String(value ?? '')).digest();
+  if (!timingSafeEqual(digest(key), digest(expected))) throw new InputError('Invalid manager access code.', 401);
+}
+
+function fingerprint(value) {
+  return createHash('sha256').update(JSON.stringify(value)).digest('hex');
 }
 
 function publicAssessment(a, includeQuestions = false) {
@@ -37,7 +52,6 @@ function publicAssessment(a, includeQuestions = false) {
     task: a.task,
     context: a.context,
     deliverables: a.deliverables,
-    generationMode: a.generationMode,
     publishedAt: a.publishedAt
   };
   if (includeQuestions) out.followUpQuestions = a.followUpQuestions;
@@ -53,13 +67,15 @@ function aggregate(scores, rubric) {
 }
 
 function parseBody(req) {
-  if (typeof req.body === 'string') {
-    if (req.body.length > 40000) throw new InputError('Request too large.', 413);
-    try { return JSON.parse(req.body); } catch { throw new InputError('Invalid JSON.'); }
+  let body;
+  try { body = req.body; } catch { throw new InputError('Invalid JSON.'); }
+  const raw = typeof body === 'string' ? body : JSON.stringify(body ?? null);
+  if (Buffer.byteLength(raw, 'utf8') > 128 * 1024) throw new InputError('Request too large.', 413);
+  if (typeof body === 'string') {
+    try { body = JSON.parse(body); } catch { throw new InputError('Invalid JSON.'); }
   }
-  if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) throw new InputError('JSON object required.');
-  if (JSON.stringify(req.body).length > 40000) throw new InputError('Request too large.', 413);
-  return req.body;
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new InputError('JSON object required.');
+  return body;
 }
 
 export function createHandler({ store = createBlobStore(), clock = () => Date.now(), random = defaultRandom, generate = generateDraft } = {}) {
@@ -107,7 +123,7 @@ export function createHandler({ store = createBlobStore(), clock = () => Date.no
     if (cap.role === 'candidate') {
       return {
         role: 'candidate',
-        assessment: session ? publicAssessment(assessment, Boolean(submission)) : { id: assessment.id, roleTitle: assessment.roleTitle, generationMode: assessment.generationMode },
+        assessment: session ? publicAssessment(assessment, Boolean(submission)) : { id: assessment.id, roleTitle: assessment.roleTitle },
         candidate: {
           name: invite.candidateName,
           startedAt: session?.startedAt || null,
@@ -139,42 +155,49 @@ export function createHandler({ store = createBlobStore(), clock = () => Date.no
   async function action(body, req) {
     switch (body.action) {
       case 'draft': {
+        requireCreator(body.creatorKey);
         const input = validateInput(body);
         return { draft: await generate(input) };
       }
       case 'publish': {
+        requireCreator(body.creatorKey);
         const draft = validateDraft(body.draft);
         const id = random.id();
         const token = random.token();
         const assessment = { ...draft, id, publishedAt: new Date(clock()).toISOString(), version: 1 };
         await store.write(assessmentPath(id), assessment);
-        await store.write(capPath(token), { role: 'manager', assessmentId: id, expiresAt: clock() + 30 * dayMs });
-        return { managerToken: token, managerUrl: urlFor(req, token) };
+        await store.write(capPath(token), { role: 'manager', assessmentId: id, expiresAt: clock() + 90 * dayMs });
+        return { managerToken: token, managerUrl: urlFor(token) };
       }
       case 'invite': {
         const cap = await authorize(body.token, 'manager');
         const candidateName = text(body.candidateName, 'Candidate name', 2, 100);
         const reviewerNames = stringList(body.reviewerNames, 'Reviewer names', 6, 100);
         if (!reviewerNames.length) throw new InputError('Add at least one reviewer.');
+        if (cap.expiresAt - clock() < 30 * dayMs) throw new InputError('Assessment is closing; publish a new one.', 409);
+        const invites = await store.scan('invites/' + cap.assessmentId + '/');
+        if (invites.length >= 50) throw new InputError('This assessment has reached its 50-candidate limit.', 409);
         const candidateId = random.id();
         const candidateToken = random.token();
         const reviewers = reviewerNames.map(name => ({ id: random.id(), name, token: random.token() }));
+        const candidateExpiresAt = clock() + 14 * dayMs;
+        const reviewerExpiresAt = clock() + 30 * dayMs;
+        await store.write(capPath(candidateToken), { role: 'candidate', assessmentId: cap.assessmentId, candidateId, expiresAt: candidateExpiresAt });
+        await Promise.all(reviewers.map(r => store.write(capPath(r.token), {
+          role: 'reviewer', assessmentId: cap.assessmentId, candidateId,
+          reviewerId: r.id, reviewerName: r.name, expiresAt: reviewerExpiresAt
+        })));
         await store.write(invitePath(cap.assessmentId, candidateId), {
           assessmentId: cap.assessmentId, candidateId, candidateName,
           reviewerNames, createdAt: new Date(clock()).toISOString()
         });
-        const expiresAt = clock() + 14 * dayMs;
-        await store.write(capPath(candidateToken), { role: 'candidate', assessmentId: cap.assessmentId, candidateId, expiresAt });
-        await Promise.all(reviewers.map(r => store.write(capPath(r.token), {
-          role: 'reviewer', assessmentId: cap.assessmentId, candidateId,
-          reviewerId: r.id, reviewerName: r.name, expiresAt
-        })));
-        return { candidateUrl: urlFor(req, candidateToken), reviewerUrls: reviewers.map(r => ({ name: r.name, url: urlFor(req, r.token) })) };
+        return { candidateUrl: urlFor(candidateToken), reviewerUrls: reviewers.map(r => ({ name: r.name, url: urlFor(r.token) })) };
       }
       case 'start': {
         const cap = await authorize(body.token, 'candidate');
         let session = await store.read(sessionPath(cap.candidateId));
         if (!session) {
+          if (cap.expiresAt < clock() + durationMs + submissionGraceMs) throw new InputError('This link expires too soon to start.', 409);
           const startedAt = new Date(clock()).toISOString();
           const deadline = new Date(clock() + durationMs).toISOString();
           session = { candidateId: cap.candidateId, startedAt, deadline };
@@ -191,12 +214,20 @@ export function createHandler({ store = createBlobStore(), clock = () => Date.no
         const cap = await authorize(body.token, 'candidate');
         const session = await store.read(sessionPath(cap.candidateId));
         if (!session) throw new InputError('Start the assessment first.', 409);
-        if (clock() > Date.parse(session.deadline)) throw new InputError('The 45-minute window has ended.', 409);
-        if (await store.read(submissionPath(cap.candidateId))) throw new InputError('Response already submitted.', 409);
-        const submission = { candidateId: cap.candidateId, ...validateSubmission(body), submittedAt: new Date(clock()).toISOString() };
+        const validated = validateSubmission(body);
+        const existing = await store.read(submissionPath(cap.candidateId));
+        const submissionFingerprint = fingerprint(validated);
+        if (existing) {
+          if (existing.fingerprint === submissionFingerprint) return { submittedAt: existing.submittedAt };
+          throw new InputError('Response already submitted.', 409);
+        }
+        if (clock() > Date.parse(session.deadline) + submissionGraceMs) throw new InputError('The 45-minute window has ended.', 409);
+        const submission = { candidateId: cap.candidateId, ...validated, fingerprint: submissionFingerprint, submittedAt: new Date(clock()).toISOString() };
         try { await store.write(submissionPath(cap.candidateId), submission); }
         catch (error) {
-          if (await store.read(submissionPath(cap.candidateId))) throw new InputError('Response already submitted.', 409);
+          const saved = await store.read(submissionPath(cap.candidateId));
+          if (saved?.fingerprint === submissionFingerprint) return { submittedAt: saved.submittedAt };
+          if (saved) throw new InputError('Response already submitted.', 409);
           throw error;
         }
         return { submittedAt: submission.submittedAt };
@@ -205,17 +236,24 @@ export function createHandler({ store = createBlobStore(), clock = () => Date.no
         const cap = await authorize(body.token, 'reviewer');
         const submission = await store.read(submissionPath(cap.candidateId));
         if (!submission) throw new InputError('Candidate has not submitted yet.', 409);
-        if (await store.read(scorePath(cap.candidateId, cap.reviewerId))) throw new InputError('Scorecard already submitted.', 409);
         const assessment = await store.read(assessmentPath(cap.assessmentId));
         const scores = validateScores(body.scores, assessment.rubric);
+        const scoreFingerprint = fingerprint(scores);
+        const existing = await store.read(scorePath(cap.candidateId, cap.reviewerId));
+        if (existing) {
+          if (existing.fingerprint === scoreFingerprint) return { submittedAt: existing.submittedAt };
+          throw new InputError('Scorecard already submitted.', 409);
+        }
         const scorecard = {
           assessmentId: cap.assessmentId, candidateId: cap.candidateId,
           reviewerId: cap.reviewerId, reviewerName: cap.reviewerName,
-          scores, submittedAt: new Date(clock()).toISOString()
+          scores, fingerprint: scoreFingerprint, submittedAt: new Date(clock()).toISOString()
         };
         try { await store.write(scorePath(cap.candidateId, cap.reviewerId), scorecard); }
         catch (error) {
-          if (await store.read(scorePath(cap.candidateId, cap.reviewerId))) throw new InputError('Scorecard already submitted.', 409);
+          const saved = await store.read(scorePath(cap.candidateId, cap.reviewerId));
+          if (saved?.fingerprint === scoreFingerprint) return { submittedAt: saved.submittedAt };
+          if (saved) throw new InputError('Scorecard already submitted.', 409);
           throw error;
         }
         return { submittedAt: scorecard.submittedAt };
