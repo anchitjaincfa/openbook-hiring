@@ -5,7 +5,7 @@ import { InputError, text, stringList, validateDraft, validateInput, validateSco
 
 export const config = { maxDuration: 60 };
 const durationMs = 45 * 60 * 1000;
-const submissionGraceMs = 60 * 1000;
+const finalizationDelayMs = 120 * 1000;
 const dayMs = 24 * 60 * 60 * 1000;
 const defaultRandom = {
   id: () => randomUUID(),
@@ -16,6 +16,7 @@ const assessmentPath = id => 'assessments/' + id + '.json';
 const invitePath = (assessmentId, candidateId) => 'invites/' + assessmentId + '/' + candidateId + '.json';
 const sessionPath = candidateId => 'sessions/' + candidateId + '.json';
 const submissionPath = candidateId => 'submissions/' + candidateId + '.json';
+const draftPrefix = candidateId => 'drafts/' + candidateId + '/';
 const scorePath = (candidateId, reviewerId) => 'scorecards/' + candidateId + '/' + reviewerId + '.json';
 const capPath = token => 'capabilities/' + createHash('sha256').update(token).digest('hex') + '.json';
 
@@ -87,6 +88,43 @@ export function createHandler({ store = createBlobStore(), clock = () => Date.no
     return cap;
   }
 
+  async function latestDraft(candidateId) {
+    if (typeof store.latest === 'function') return store.latest(draftPrefix(candidateId));
+    const drafts = await store.scan(draftPrefix(candidateId));
+    drafts.sort((a, b) => b.revision - a.revision);
+    return drafts[0] || null;
+  }
+
+  async function finalizeExpired(candidateId, session, required = false) {
+    const existing = await store.read(submissionPath(candidateId));
+    if (existing) return existing;
+    if (!session) {
+      if (required) throw new InputError('Start the assessment first.', 409);
+      return null;
+    }
+    if (clock() < Date.parse(session.deadline) + finalizationDelayMs) {
+      if (required) throw new InputError('Finalization is not ready yet.', 409);
+      return null;
+    }
+    const draft = await latestDraft(candidateId);
+    if (!draft || draft.savedAtMs > Date.parse(session.deadline)) {
+      if (required) throw new InputError('No pre-deadline saved work is available.', 409);
+      return null;
+    }
+    const work = { response: draft.response, promptLog: draft.promptLog, caughtIssues: draft.caughtIssues };
+    const submission = {
+      candidateId, ...work, fingerprint: fingerprint(work),
+      submittedAt: session.deadline, finalizedAt: new Date(clock()).toISOString(), source: 'autosave', savedAt: draft.savedAt
+    };
+    try { await store.write(submissionPath(candidateId), submission); }
+    catch (error) {
+      const saved = await store.read(submissionPath(candidateId));
+      if (saved) return saved;
+      throw error;
+    }
+    return submission;
+  }
+
   async function view(token) {
     const cap = await authorize(token);
     const assessment = await store.read(assessmentPath(cap.assessmentId));
@@ -97,12 +135,16 @@ export function createHandler({ store = createBlobStore(), clock = () => Date.no
       const invites = await store.scan('invites/' + assessment.id + '/');
       const candidates = await Promise.all(invites.map(async invite => {
         const session = await store.read(sessionPath(invite.candidateId));
-        const submission = await store.read(submissionPath(invite.candidateId));
+        let submission;
+        let finalizationPending = false;
+        try { submission = await finalizeExpired(invite.candidateId, session); }
+        catch { finalizationPending = true; submission = null; }
         const scorecards = await store.scan('scorecards/' + invite.candidateId + '/');
         return {
           id: invite.candidateId, name: invite.candidateName,
           startedAt: session?.startedAt || null, deadline: session?.deadline || null,
           submittedAt: submission?.submittedAt || null,
+          finalizationPending,
           response: submission?.response || null,
           promptLog: submission?.promptLog || [],
           caughtIssues: submission?.caughtIssues || [],
@@ -118,9 +160,10 @@ export function createHandler({ store = createBlobStore(), clock = () => Date.no
     const invite = await store.read(invitePath(cap.assessmentId, cap.candidateId));
     if (!invite) throw new InputError('Invitation not found.', 404);
     const session = await store.read(sessionPath(cap.candidateId));
-    const submission = await store.read(submissionPath(cap.candidateId));
+    const submission = await finalizeExpired(cap.candidateId, session);
 
     if (cap.role === 'candidate') {
+      const draft = session && !submission ? await latestDraft(cap.candidateId) : null;
       return {
         role: 'candidate',
         assessment: session ? publicAssessment(assessment, Boolean(submission)) : { id: assessment.id, roleTitle: assessment.roleTitle },
@@ -131,7 +174,10 @@ export function createHandler({ store = createBlobStore(), clock = () => Date.no
           submittedAt: submission?.submittedAt || null,
           response: submission?.response || null,
           promptLog: submission?.promptLog || [],
-          caughtIssues: submission?.caughtIssues || []
+          caughtIssues: submission?.caughtIssues || [],
+          submissionSource: submission?.source || null,
+          lastSavedAt: draft?.savedAt || submission?.savedAt || null,
+          draft: draft ? { response: draft.response, promptLog: draft.promptLog, caughtIssues: draft.caughtIssues, savedAt: draft.savedAt, revision: draft.revision } : null
         },
         serverTime
       };
@@ -197,7 +243,7 @@ export function createHandler({ store = createBlobStore(), clock = () => Date.no
         const cap = await authorize(body.token, 'candidate');
         let session = await store.read(sessionPath(cap.candidateId));
         if (!session) {
-          if (cap.expiresAt < clock() + durationMs + submissionGraceMs) throw new InputError('This link expires too soon to start.', 409);
+          if (cap.expiresAt <= clock() + durationMs + finalizationDelayMs) throw new InputError('This link expires too soon to start.', 409);
           const startedAt = new Date(clock()).toISOString();
           const deadline = new Date(clock() + durationMs).toISOString();
           session = { candidateId: cap.candidateId, startedAt, deadline };
@@ -210,6 +256,35 @@ export function createHandler({ store = createBlobStore(), clock = () => Date.no
         }
         return { startedAt: session.startedAt, deadline: session.deadline, serverTime: new Date(clock()).toISOString() };
       }
+      case 'autosave': {
+        const cap = await authorize(body.token, 'candidate');
+        const session = await store.read(sessionPath(cap.candidateId));
+        if (!session) throw new InputError('Start the assessment first.', 409);
+        if (await store.read(submissionPath(cap.candidateId))) throw new InputError('Response already submitted.', 409);
+        const now = clock();
+        if (now > Date.parse(session.deadline)) throw new InputError('The 45-minute window has ended.', 409);
+        if (!Number.isInteger(body.revision) || body.revision < 1 || body.revision > 300) throw new InputError('Autosave revision must be 1–300.');
+        const work = validateSubmission(body, { autosave: true });
+        const path = draftPrefix(cap.candidateId) + String(999999 - body.revision).padStart(6, '0') + '.json';
+        const savedAt = new Date(now).toISOString();
+        const snapshot = { candidateId: cap.candidateId, revision: body.revision, savedAtMs: now, savedAt, ...work, fingerprint: fingerprint(work) };
+        try { await store.write(path, snapshot); }
+        catch (error) {
+          const existing = await store.read(path);
+          if (existing?.fingerprint !== snapshot.fingerprint) {
+            if (existing) throw new InputError('Autosave revision already used.', 409);
+            throw error;
+          }
+          return { savedAt: existing.savedAt, deadline: session.deadline, revision: existing.revision };
+        }
+        return { savedAt, deadline: session.deadline, revision: body.revision };
+      }
+      case 'finalize': {
+        const cap = await authorize(body.token, 'candidate');
+        const session = await store.read(sessionPath(cap.candidateId));
+        const submission = await finalizeExpired(cap.candidateId, session, true);
+        return { submittedAt: submission.submittedAt, source: submission.source || 'submitted' };
+      }
       case 'submit': {
         const cap = await authorize(body.token, 'candidate');
         const session = await store.read(sessionPath(cap.candidateId));
@@ -218,23 +293,24 @@ export function createHandler({ store = createBlobStore(), clock = () => Date.no
         const existing = await store.read(submissionPath(cap.candidateId));
         const submissionFingerprint = fingerprint(validated);
         if (existing) {
-          if (existing.fingerprint === submissionFingerprint) return { submittedAt: existing.submittedAt };
+          if (existing.fingerprint === submissionFingerprint) return { submittedAt: existing.submittedAt, source: existing.source || 'submitted' };
           throw new InputError('Response already submitted.', 409);
         }
-        if (clock() > Date.parse(session.deadline) + submissionGraceMs) throw new InputError('The 45-minute window has ended.', 409);
-        const submission = { candidateId: cap.candidateId, ...validated, fingerprint: submissionFingerprint, submittedAt: new Date(clock()).toISOString() };
+        if (clock() > Date.parse(session.deadline)) throw new InputError('The 45-minute window has ended. Saved work will be finalized after the in-flight buffer.', 409);
+        const submission = { candidateId: cap.candidateId, ...validated, fingerprint: submissionFingerprint, submittedAt: new Date(clock()).toISOString(), source: 'submitted' };
         try { await store.write(submissionPath(cap.candidateId), submission); }
         catch (error) {
           const saved = await store.read(submissionPath(cap.candidateId));
-          if (saved?.fingerprint === submissionFingerprint) return { submittedAt: saved.submittedAt };
+          if (saved?.fingerprint === submissionFingerprint) return { submittedAt: saved.submittedAt, source: saved.source || 'submitted' };
           if (saved) throw new InputError('Response already submitted.', 409);
           throw error;
         }
-        return { submittedAt: submission.submittedAt };
+        return { submittedAt: submission.submittedAt, source: submission.source };
       }
       case 'score': {
         const cap = await authorize(body.token, 'reviewer');
-        const submission = await store.read(submissionPath(cap.candidateId));
+        const session = await store.read(sessionPath(cap.candidateId));
+        const submission = await finalizeExpired(cap.candidateId, session);
         if (!submission) throw new InputError('Candidate has not submitted yet.', 409);
         const assessment = await store.read(assessmentPath(cap.assessmentId));
         const scores = validateScores(body.scores, assessment.rubric);
