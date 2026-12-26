@@ -105,7 +105,7 @@ export function createHandler({ store = createBlobStore(), clock = () => Date.no
     if (cap.role === 'candidate') {
       return {
         role: 'candidate',
-        assessment: publicAssessment(assessment, Boolean(submission)),
+        assessment: session ? publicAssessment(assessment, Boolean(submission)) : { id: assessment.id, roleTitle: assessment.roleTitle, generationMode: assessment.generationMode },
         candidate: {
           name: invite.candidateName,
           startedAt: session?.startedAt || null,
