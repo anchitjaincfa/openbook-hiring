@@ -185,10 +185,13 @@
       button.addEventListener('click',()=>busy(button,async()=>{await api({action:'start',token:currentToken});await loadToken(currentToken);}));
       start.append(button);work.append(start);return;
     }
-    const timer=node('div','timer');timer.setAttribute('role','timer');holder.append(timer);
+    const timer=node('div','timer');timer.setAttribute('role','timer');const announce=node('span','sr-only');announce.setAttribute('aria-live','polite');holder.append(timer,announce);
     const serverNow=new Date(data.serverTime||Date.now()).getTime(),startPerf=performance.now(),deadline=new Date(c.deadline).getTime();
-    const updateTimer=()=>{const remaining=Math.max(0,deadline-(serverNow+performance.now()-startPerf));const mins=Math.floor(remaining/60000),secs=Math.floor(remaining%60000/1000);timer.textContent='◷  '+String(mins).padStart(2,'0')+':'+String(secs).padStart(2,'0')+' remaining';timer.classList.toggle('urgent',remaining<300000);if(!remaining)clearInterval(timerId);};
-    clearInterval(timerId);updateTimer();timerId=setInterval(updateTimer,1000);
+    let submitFinal,expiryHandled=false,warnedFive=false,warnedOne=false;
+    const updateTimer=()=>{const remaining=Math.max(0,deadline-(serverNow+performance.now()-startPerf));const mins=Math.floor(remaining/60000),secs=Math.floor(remaining%60000/1000);timer.textContent='◷  '+String(mins).padStart(2,'0')+':'+String(secs).padStart(2,'0')+' remaining';timer.classList.toggle('urgent',remaining<300000);
+      if(remaining<=300000&&!warnedFive){warnedFive=true;announce.textContent='Five minutes remain.';}if(remaining<=60000&&!warnedOne){warnedOne=true;announce.textContent='One minute remains.';}
+      if(!remaining&&submitFinal&&!expiryHandled){expiryHandled=true;clearInterval(timerId);announce.textContent='Time is up. Submitting your current work.';submitFinal(true);}
+    };
     const form=panel('Your work');form.append(node('p','','Explain your approach and your final recommendation or deliverable. Your draft stays in this browser tab until submission.'));
     const responseWrap=node('div','field'),lab=node('label','','Your response'),response=node('textarea');response.id='candidate-response';lab.htmlFor=response.id;response.rows=13;response.maxLength=30000;response.required=true;response.placeholder='Write your work here…';responseWrap.append(lab,response);form.append(responseWrap);
     const log=panel('AI prompt and tool log');log.append(node('p','','Optional. List the prompts and tools you used. Counts are candidate-reported, not independently verified.'));
@@ -207,17 +210,19 @@
     try{const saved=JSON.parse(sessionStorage.getItem(storageKey)||'null');if(saved){response.value=text(saved.response);issueInput.value=text(saved.issues);for(const item of saved.prompts||[])addRow(item.tool,item.prompt);}}catch{}
     response.addEventListener('input',persist);issueInput.addEventListener('input',persist);addPrompt.addEventListener('click',()=>{addRow();persist();});
     const submit=node('button','button button-primary','Submit final work →');submit.type='button';submit.style.marginTop='17px';
-    submit.addEventListener('click',()=>{
-      if(!response.value.trim()){showToast('Write your response before submitting.');response.focus();return;}
-      if(!confirm('Submit your final response? You cannot change it afterward.'))return;
-      busy(submit,async()=>{
-        const promptLog=Array.from(logArea.querySelectorAll('.prompt-row')).map(row=>({tool:row.querySelector('input').value.trim(),prompt:row.querySelector('textarea').value.trim()})).filter(x=>x.tool||x.prompt);
-        const caughtIssues=lines(issueInput.value);
-        await api({action:'submit',token:currentToken,response:response.value.trim(),promptLog,caughtIssues});
-        try{sessionStorage.removeItem(storageKey);}catch{} await loadToken(currentToken);showToast('Your response was submitted.');
-      });
-    });
+    let frozenPayload,submitting=false;
+    submitFinal=async(auto=false)=>{
+      if(submitting)return;
+      if(!response.value.trim()&&!frozenPayload){if(auto){announce.textContent='Time is up. No response was entered.';work.append(node('div','warning-callout','Time is up. No response was submitted.'));submit.disabled=true;response.disabled=true;addPrompt.disabled=true;issueInput.disabled=true;}else{showToast('Write your response before submitting.');response.focus();}return;}
+      if(!auto&&!frozenPayload&&!confirm('Submit your final response? You cannot change it afterward.'))return;
+      if(!frozenPayload){const promptLog=Array.from(logArea.querySelectorAll('.prompt-row')).map(row=>({tool:row.querySelector('input').value.trim(),prompt:row.querySelector('textarea').value.trim()})).filter(x=>x.tool||x.prompt);frozenPayload={action:'submit',token:currentToken,response:response.value.trim(),promptLog,caughtIssues:lines(issueInput.value)};}
+      if(auto){response.disabled=true;issueInput.disabled=true;addPrompt.disabled=true;logArea.querySelectorAll('input,textarea,button').forEach(x=>x.disabled=true);}
+      submitting=true;await busy(submit,async()=>{await api(frozenPayload);try{sessionStorage.removeItem(storageKey);}catch{}await loadToken(currentToken);showToast('Your response was submitted.');});submitting=false;
+      if(auto&&document.contains(submit))submit.textContent='Retry final submission';
+    };
+    submit.addEventListener('click',()=>submitFinal(false));
     work.append(form,log,issues,submit);
+    updateTimer();timerId=setInterval(updateTimer,1000);
   }
   function reviewer(data) {
     const a=data.assessment||{},c=data.candidate||{},existing=data.scorecard;
@@ -254,5 +259,6 @@
     const heading=app.querySelector('h1');if(heading){heading.tabIndex=-1;heading.focus({preventScroll:true});}
   }
   window.addEventListener('hashchange',()=>{const token=tokenFromHash();if(token){if(token!==currentToken)loadToken(token);}else if(currentToken){currentToken=null;issuedLinks=[];draft=undefined;landing();}});
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden&&currentToken&&app.querySelector('#candidate-response'))loadToken(currentToken);});
   const token=tokenFromHash();if(token)loadToken(token);else landing();
 })();
