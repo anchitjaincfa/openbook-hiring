@@ -293,7 +293,7 @@
     };
     const persist=()=>{writeLocal({response:response.value,issues:issueInput.value,prompts:Array.from(logArea.querySelectorAll('.prompt-row')).map(row=>({tool:row.querySelector('input').value,prompt:row.querySelector('textarea').value})),revision:serverRevision,dirty:true,conflict:saveConflict,pending:pendingSave});clearTimeout(saveTimer);saveTimer=setTimeout(()=>saveDraft(),2500);};
     let remote=c.draft;const saved=localRecord?.dirty?localRecord:remote&&Number(remote.revision||0)>Number(localRecord?.revision||0)?remote:localRecord||remote;
-    if(localRecord?.dirty&&remote&&Number(remote.revision||0)>Number(localRecord.revision||0))saveConflict=true;
+    if(localRecord?.dirty&&!localRecord.pending&&remote&&Number(remote.revision||0)>Number(localRecord.revision||0))saveConflict=true;
     if(saved){response.value=text(saved.response);issueInput.value=Array.isArray(saved.caughtIssues)?saved.caughtIssues.join('\n'):text(saved.issues);for(const item of saved.prompts||saved.promptLog||[])addRow(item.tool,item.prompt);}
     if(remote)lastSavedPayload=JSON.stringify({action:'autosave',token:currentToken,response:text(remote.response),promptLog:remote.promptLog||[],caughtIssues:remote.caughtIssues||[]});
     showConflictChoice=()=>{
