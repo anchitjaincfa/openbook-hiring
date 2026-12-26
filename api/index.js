@@ -260,22 +260,34 @@ export function createHandler({ store = createBlobStore(), clock = () => Date.no
         const cap = await authorize(body.token, 'candidate');
         const session = await store.read(sessionPath(cap.candidateId));
         if (!session) throw new InputError('Start the assessment first.', 409);
+        if (!Number.isInteger(body.revision) || body.revision < 1 || body.revision > 300 ||
+            !Number.isInteger(body.expectedPreviousRevision) ||
+            body.expectedPreviousRevision !== body.revision - 1) {
+          throw new InputError('Autosave revision must follow the previous saved revision.');
+        }
+        const work = validateSubmission(body, { autosave: true });
+        const path = draftPrefix(cap.candidateId) + String(999999 - body.revision).padStart(6, '0') + '.json';
+        const workFingerprint = fingerprint(work);
+        const existingAtRevision = await store.read(path);
+        if (existingAtRevision) {
+          if (existingAtRevision.fingerprint !== workFingerprint) throw new InputError('Autosave revision already used.', 409);
+          return { savedAt: existingAtRevision.savedAt, deadline: session.deadline, revision: existingAtRevision.revision };
+        }
         if (await store.read(submissionPath(cap.candidateId))) throw new InputError('Response already submitted.', 409);
         const now = clock();
         if (now > Date.parse(session.deadline)) throw new InputError('The 45-minute window has ended.', 409);
-        if (!Number.isInteger(body.revision) || body.revision < 1 || body.revision > 300) throw new InputError('Autosave revision must be 1–300.');
-        const work = validateSubmission(body, { autosave: true });
-        const path = draftPrefix(cap.candidateId) + String(999999 - body.revision).padStart(6, '0') + '.json';
+        const latest = await latestDraft(cap.candidateId);
+        if ((latest?.revision || 0) !== body.expectedPreviousRevision) {
+          throw new InputError('Saved work changed in another tab. Reload before saving.', 409);
+        }
         const savedAt = new Date(now).toISOString();
-        const snapshot = { candidateId: cap.candidateId, revision: body.revision, savedAtMs: now, savedAt, ...work, fingerprint: fingerprint(work) };
+        const snapshot = { candidateId: cap.candidateId, revision: body.revision, savedAtMs: now, savedAt, ...work, fingerprint: workFingerprint };
         try { await store.write(path, snapshot); }
         catch (error) {
-          const existing = await store.read(path);
-          if (existing?.fingerprint !== snapshot.fingerprint) {
-            if (existing) throw new InputError('Autosave revision already used.', 409);
-            throw error;
-          }
-          return { savedAt: existing.savedAt, deadline: session.deadline, revision: existing.revision };
+          const saved = await store.read(path);
+          if (saved?.fingerprint === workFingerprint) return { savedAt: saved.savedAt, deadline: session.deadline, revision: saved.revision };
+          if (saved) throw new InputError('Autosave revision already used.', 409);
+          throw error;
         }
         return { savedAt, deadline: session.deadline, revision: body.revision };
       }
