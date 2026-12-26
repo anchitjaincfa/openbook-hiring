@@ -89,7 +89,10 @@ export function createHandler({ store = createBlobStore(), clock = () => Date.no
   }
 
   async function latestDraft(candidateId) {
-    return store.latest(draftPrefix(candidateId));
+    if (typeof store.latest === 'function') return store.latest(draftPrefix(candidateId));
+    const drafts = await store.scan(draftPrefix(candidateId));
+    drafts.sort((a, b) => b.revision - a.revision);
+    return drafts[0] || null;
   }
 
   async function finalizeExpired(candidateId, session, required = false) {
