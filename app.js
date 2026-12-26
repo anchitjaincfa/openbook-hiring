@@ -225,7 +225,7 @@
     const updateTimer=()=>{const remaining=Math.max(0,deadline-(serverNow+performance.now()-startPerf));const mins=Math.floor(remaining/60000),secs=Math.floor(remaining%60000/1000);timer.textContent='◷  '+String(mins).padStart(2,'0')+':'+String(secs).padStart(2,'0')+' remaining';timer.classList.toggle('urgent',remaining<300000);
       if(remaining<=300000&&!warnedFive){warnedFive=true;announce.textContent=remaining>240000?'Five minutes remain.':'Less than five minutes remain.';}if(remaining<=60000&&!warnedOne){warnedOne=true;announce.textContent=remaining>45000?'One minute remains.':'Less than one minute remains.';}
       if(remaining>0&&remaining<=10000&&!nearSaveTen){nearSaveTen=true;saveDraft(true);}if(remaining>0&&remaining<=5000&&!nearSaveFive){nearSaveFive=true;saveDraft(true);}
-      if(!remaining&&!expiryHandled){expiryHandled=true;clearInterval(timerId);clearInterval(saveInterval);clearTimeout(saveTimer);announce.textContent='Time is up. Your last pre-deadline save will be finalized.';submit.disabled=true;response.disabled=true;issueInput.disabled=true;addPrompt.disabled=true;logArea.querySelectorAll('input,textarea,button').forEach(x=>x.disabled=true);work.append(node('div','warning-callout','Time is up. Any work saved before the deadline will be finalized for the hiring team. This may take about two minutes.'));const activeToken=currentToken;finalizationTimer=setTimeout(()=>{if(activeToken===currentToken)loadToken(activeToken);},125000);}
+      if(!remaining&&!expiryHandled){expiryHandled=true;clearInterval(timerId);clearInterval(saveInterval);clearTimeout(saveTimer);announce.textContent='Time is up. Your last pre-deadline save will be finalized.';if(confirmationBox)confirmationBox.remove();submit.disabled=true;response.disabled=true;issueInput.disabled=true;addPrompt.disabled=true;logArea.querySelectorAll('input,textarea,button').forEach(x=>x.disabled=true);work.append(node('div','warning-callout','Time is up. Any work saved before the deadline will be finalized for the hiring team. This may take about two minutes.'));const activeToken=currentToken;finalizationTimer=setTimeout(()=>{if(activeToken===currentToken)loadToken(activeToken);},125000);}
     };
     const form=panel('Your work');form.append(node('p','','Explain your approach and your final recommendation or deliverable. Your draft saves automatically to our server. If time runs out before you submit, your last saved draft will be sent to the hiring team.'));
     const responseWrap=node('div','field'),lab=node('label','','Your response'),response=node('textarea');response.id='candidate-response';lab.htmlFor=response.id;response.rows=13;response.maxLength=20000;response.required=true;response.placeholder='Write your work here…';responseWrap.append(lab,response);form.append(responseWrap);
@@ -275,15 +275,35 @@
     if(localRecord?.dirty&&remote&&Number(remote.revision||0)>Number(localRecord.revision||0))saveStatus.textContent='Unsaved edits from this tab were restored. Review them before continuing.';
     response.addEventListener('input',persist);issueInput.addEventListener('input',persist);addPrompt.addEventListener('click',()=>{addRow();persist();});
     const submit=node('button','button button-primary','Submit final work →');submit.type='button';submit.style.marginTop='17px';
-    let submitting=false;
-    const submitFinal=async()=>{
-      if(submitting||expiryHandled)return;
-      if(response.value.trim().length<20){showToast('Write at least 20 characters before submitting.');response.focus();return;}
-      if(!confirm('Submit your final response? You cannot change it afterward.'))return;
+    let submitting=false,confirmationBox;
+    const prepareSubmission=()=>{
+      if(response.value.trim().length<20){showToast('Write at least 20 characters before submitting.');response.focus();return null;}
       const promptLog=Array.from(logArea.querySelectorAll('.prompt-row')).map(row=>({tool:row.querySelector('input').value.trim(),prompt:row.querySelector('textarea').value.trim()})).filter(x=>x.tool||x.prompt);
-      const caughtIssues=lines(issueInput.value);if(promptLog.length>20||promptLog.some(x=>x.tool.length<2||x.prompt.length<2)){showToast('Keep to 20 prompts and fill in both tool and prompt for each.');return;}if(caughtIssues.length>10||caughtIssues.some(x=>x.length>500)){showToast('Keep to 10 issues of 500 characters each.');return;}
-      const payload={action:'submit',token:currentToken,response:response.value.trim(),promptLog,caughtIssues};
-      submitting=true;await busy(submit,async()=>{await api(payload);try{sessionStorage.removeItem(storageKey);}catch{}await loadToken(currentToken);showToast('Your response was submitted.');});submitting=false;
+      const caughtIssues=lines(issueInput.value);
+      if(promptLog.length>20||promptLog.some(x=>x.tool.length<2||x.prompt.length<2)){showToast('Keep to 20 prompts and fill in both tool and prompt for each.');return null;}
+      if(caughtIssues.length>10||caughtIssues.some(x=>x.length>500)){showToast('Keep to 10 issues of 500 characters each.');return null;}
+      return {action:'submit',token:currentToken,response:response.value.trim(),promptLog,caughtIssues};
+    };
+    const submitFinal=()=>{
+      if(submitting||expiryHandled)return;
+      if(!prepareSubmission())return;
+      saveDraft(true);
+      if(confirmationBox)return;
+      confirmationBox=node('div','info-callout');confirmationBox.style.marginTop='12px';
+      confirmationBox.append(node('strong','','Submit final work?'),node('p','small','This is final. The timer keeps running until the server receives your response.'));
+      const confirmButton=node('button','button button-dark','Yes, submit now'),cancelButton=node('button','button button-outline','Keep editing');
+      confirmButton.type='button';cancelButton.type='button';cancelButton.style.marginLeft='8px';
+      cancelButton.addEventListener('click',()=>{confirmationBox.remove();confirmationBox=null;});
+      confirmButton.addEventListener('click',async()=>{
+        if(submitting||expiryHandled)return;
+        const remaining=deadline-(serverNow+performance.now()-startPerf);
+        if(remaining<=0){updateTimer();return;}
+        const payload=prepareSubmission();if(!payload)return;
+        saveDraft(true);submitting=true;confirmButton.disabled=true;
+        await busy(submit,async()=>{await api(payload);try{sessionStorage.removeItem(storageKey);}catch{}await loadToken(currentToken);showToast('Your response was submitted.');});
+        submitting=false;if(document.contains(confirmButton))confirmButton.disabled=false;
+      });
+      confirmationBox.append(confirmButton,cancelButton);work.append(confirmationBox);
     };
     submit.addEventListener('click',submitFinal);
     work.append(form,log,issues,submit);
