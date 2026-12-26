@@ -32,14 +32,14 @@ test('published draft validation strips unexpected fields and requires unique ru
 test('candidate submission bounds response, prompt, and caught issue logs', () => {
   const submitted = validateSubmission({
     response: 'I would test activation against a fresh cohort and check the biased survey sample.',
-    promptLog: ['Asked AI for alternatives'],
+    promptLog: [{ tool: 'ChatGPT', prompt: 'Asked AI for alternatives' }],
     caughtIssues: ['Survey respondents are not representative']
   });
   assert.equal(submitted.promptLog.length, 1);
   assert.throws(() => validateSubmission({ response: 'x'.repeat(20001), promptLog: [], caughtIssues: [] }), InputError);
-  assert.throws(() => validateSubmission({ response: submitted.response, promptLog: Array(21).fill('prompt'), caughtIssues: [] }), InputError);
+  assert.throws(() => validateSubmission({ response: submitted.response, promptLog: Array(21).fill({ tool: 'ChatGPT', prompt: 'prompt' }), caughtIssues: [] }), InputError);
   assert.throws(() => validateSubmission({ response: submitted.response, promptLog: [], caughtIssues: Array(11).fill('issue') }), InputError);
-  assert.throws(() => validateSubmission({ response: submitted.response, promptLog: ['x'.repeat(1001)], caughtIssues: [] }), InputError);
+  assert.throws(() => validateSubmission({ response: submitted.response, promptLog: [{ tool: 'ChatGPT', prompt: 'x'.repeat(1001) }], caughtIssues: [] }), InputError);
 });
 
 test('review scores require integer anchors and independent evidence', () => {
