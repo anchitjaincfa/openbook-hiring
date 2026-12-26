@@ -179,19 +179,19 @@ test('autosave is time bounded and finalize uses the latest pre-deadline snapsho
   const first = 'First draft: I would inspect the checkout failures and health check scope.';
   const latest = 'Latest draft: I would also verify retry behavior and idempotency.';
   const boundary = 'Deadline draft: I would verify health check scope, retries, and idempotency.';
-  assert.equal((await call({ action: 'autosave', token: candidateToken, response: first, revision: 1 })).status, 409);
+  assert.equal((await call({ action: 'autosave', token: candidateToken, response: first, revision: 1, expectedPreviousRevision: 0 })).status, 409);
   assert.equal((await call({ action: 'start', token: candidateToken })).status, 200);
   advance(60_000);
-  assert.equal((await call({ action: 'autosave', token: candidateToken, response: first, revision: 1 })).status, 200);
+  assert.equal((await call({ action: 'autosave', token: candidateToken, response: first, revision: 1, expectedPreviousRevision: 0 })).status, 200);
   advance(60_000);
-  assert.equal((await call({ action: 'autosave', token: candidateToken, response: latest, revision: 2 })).status, 200);
+  assert.equal((await call({ action: 'autosave', token: candidateToken, response: latest, revision: 2, expectedPreviousRevision: 1 })).status, 200);
   const inProgress = await call(null, candidateToken);
   assert.equal(inProgress.body.candidate.draft.response, latest);
   assert.equal([...records.keys()].filter(path => path.startsWith('drafts/')).length, 2);
   advance(43 * 60_000);
-  assert.equal((await call({ action: 'autosave', token: candidateToken, response: boundary, revision: 3 })).status, 200);
+  assert.equal((await call({ action: 'autosave', token: candidateToken, response: boundary, revision: 3, expectedPreviousRevision: 2 })).status, 200);
   advance(1);
-  assert.equal((await call({ action: 'autosave', token: candidateToken, response: 'After deadline', revision: 4 })).status, 409);
+  assert.equal((await call({ action: 'autosave', token: candidateToken, response: 'After deadline', revision: 4, expectedPreviousRevision: 3 })).status, 409);
   assert.equal((await call({ action: 'finalize', token: candidateToken })).status, 409);
   advance(119_998);
   assert.equal((await call({ action: 'finalize', token: candidateToken })).status, 409);
@@ -225,7 +225,7 @@ test('manager and reviewer views auto-finalize eligible saved work', async () =>
     const reviewerToken = tokenFrom(invited.body.reviewerUrls[0].url);
     const saved = 'Saved work: I would question the green checkout health check and inspect retry behavior.';
     assert.equal((await call({ action: 'start', token: candidateToken })).status, 200);
-    assert.equal((await call({ action: 'autosave', token: candidateToken, response: saved, revision: 1 })).status, 200);
+    assert.equal((await call({ action: 'autosave', token: candidateToken, response: saved, revision: 1, expectedPreviousRevision: 0 })).status, 200);
     advance(47 * 60_000 - 1);
     const premature = await call(null, trigger === 'manager' ? publication.body.managerToken : reviewerToken);
     assert.equal(premature.status, trigger === 'manager' ? 200 : 409);
@@ -254,9 +254,9 @@ test('an empty latest autosave never revives older deleted work', async () => {
   const token = tokenFrom(invited.body.candidateUrl);
   assert.equal((await call({ action: 'start', token })).status, 200);
   const older = 'Older draft: I would investigate checkout retries and idempotency.';
-  assert.equal((await call({ action: 'autosave', token, response: older, revision: 1 })).status, 200);
+  assert.equal((await call({ action: 'autosave', token, response: older, revision: 1, expectedPreviousRevision: 0 })).status, 200);
   advance(1);
-  assert.equal((await call({ action: 'autosave', token, response: '', revision: 2 })).status, 200);
+  assert.equal((await call({ action: 'autosave', token, response: '', revision: 2, expectedPreviousRevision: 1 })).status, 200);
   assert.equal((await call(null, token)).body.candidate.draft.response, '');
   advance(47 * 60_000);
   const finalized = await call({ action: 'finalize', token });
@@ -266,4 +266,36 @@ test('an empty latest autosave never revives older deleted work', async () => {
   assert.equal(submissions.length, 1);
   assert.equal(submissions[0][1].response, '');
   assert.notEqual(submissions[0][1].response, older);
+});
+
+test('stale cross-tab autosave cannot supersede newer work', async () => {
+  const { call, records } = harness();
+  const publication = await call({ action: 'publish', draft, creatorKey: 'test-secret' });
+  assert.equal(publication.status, 200);
+  const invited = await call({ action: 'invite', token: publication.body.managerToken, candidateName: 'Sample candidate', reviewerNames: ['Ari'] });
+  assert.equal(invited.status, 200);
+  const token = tokenFrom(invited.body.candidateUrl);
+  assert.equal((await call({ action: 'start', token })).status, 200);
+
+  const initial = await call({ action: 'autosave', token, revision: 1, expectedPreviousRevision: 0, response: 'Initial candidate work after checking the first observation.' });
+  assert.equal(initial.status, 200);
+  const tabA = { action: 'autosave', token, revision: 2, expectedPreviousRevision: 1, response: 'Tab A current work with more detailed checkout checks.' };
+  const tabB = { action: 'autosave', token, revision: 2, expectedPreviousRevision: 1, response: 'Tab B stale work with a conflicting conclusion.' };
+  const results = await Promise.all([call(tabA), call(tabB)]);
+  assert.deepEqual(results.map(result => result.status).sort(), [200, 409]);
+
+  const winner = results[0].status === 200 ? tabA : tabB;
+  const retry = await call(winner);
+  assert.equal(retry.status, 200);
+  assert.equal(retry.body.savedAt, results.find(result => result.status === 200).body.savedAt);
+
+  const staleHigh = await call({ action: 'autosave', token, revision: 99, expectedPreviousRevision: 1, response: 'Stale tab tries a high revision to overwrite current work.' });
+  assert.equal(staleHigh.status, 400);
+  const forgedFuture = await call({ action: 'autosave', token, revision: 99, expectedPreviousRevision: 98, response: 'Future revision tries to skip the current snapshot.' });
+  assert.equal(forgedFuture.status, 409);
+  const current = await call(null, token);
+  assert.equal(current.status, 200);
+  assert.equal(current.body.candidate.draft.response, winner.response);
+  assert.equal(current.body.candidate.draft.revision, 2);
+  assert.equal([...records.keys()].filter(path => path.startsWith('drafts/')).length, 2);
 });
