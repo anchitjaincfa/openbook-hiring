@@ -88,6 +88,8 @@ export function createHandler({ store = createBlobStore(), clock = () => Date.no
           startedAt: session?.startedAt || null, deadline: session?.deadline || null,
           submittedAt: submission?.submittedAt || null,
           response: submission?.response || null,
+          promptLog: submission?.promptLog || [],
+          caughtIssues: submission?.caughtIssues || [],
           promptCount: submission?.promptLog.length || 0,
           errorCatchCount: submission?.caughtIssues.length || 0,
           scorecards: scorecards.map(s => ({ reviewerName: s.reviewerName, scores: s.scores, submittedAt: s.submittedAt })),
@@ -225,9 +227,8 @@ export function createHandler({ store = createBlobStore(), clock = () => Date.no
 
   return async function handler(req, res) {
     try {
-      if (req.method === 'GET') return send(res, 200, await view(req.query?.token));
       if (req.method !== 'POST') {
-        res.setHeader('allow', 'GET, POST');
+        res.setHeader('allow', 'POST');
         throw new InputError('Method not allowed.', 405);
       }
       const body = parseBody(req);
