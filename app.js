@@ -209,7 +209,7 @@
     const work=app.querySelector('#candidate-work'),holder=app.querySelector('#timer-holder');
     if(c.submittedAt) {
       holder.append(node('span','badge','Submitted '+fmtDate(c.submittedAt)));
-      const done=panel('Submission received');done.append(node('p','','Your response is in. The hiring team will use your work and the fixed live questions below.'));
+      const done=panel('Submission received');done.append(node('p','',c.submissionSource==='autosave'?'Your last saved draft was finalized when time ended. The hiring team will use that work and the fixed live questions below.':'Your response is in. The hiring team will use your work and the fixed live questions below.'));
       if(a.followUpQuestions?.length)list(done,a.followUpQuestions,true);
       work.append(done);return;
     }
@@ -224,7 +224,7 @@
     let submitFinal,expiryHandled=false,warnedFive=false,warnedOne=false;
     const updateTimer=()=>{const remaining=Math.max(0,deadline-(serverNow+performance.now()-startPerf));const mins=Math.floor(remaining/60000),secs=Math.floor(remaining%60000/1000);timer.textContent='◷  '+String(mins).padStart(2,'0')+':'+String(secs).padStart(2,'0')+' remaining';timer.classList.toggle('urgent',remaining<300000);
       if(remaining<=300000&&!warnedFive){warnedFive=true;announce.textContent=remaining>240000?'Five minutes remain.':'Less than five minutes remain.';}if(remaining<=60000&&!warnedOne){warnedOne=true;announce.textContent=remaining>45000?'One minute remains.':'Less than one minute remains.';}
-      if(!remaining&&submitFinal&&!expiryHandled){expiryHandled=true;clearInterval(timerId);clearInterval(saveInterval);clearTimeout(saveTimer);announce.textContent='Time is up. Submitting your current work.';submitFinal(true);const activeToken=currentToken;finalizationTimer=setTimeout(()=>{if(activeToken===currentToken)loadToken(activeToken);},65000);}
+      if(!remaining&&submitFinal&&!expiryHandled){expiryHandled=true;clearInterval(timerId);clearInterval(saveInterval);clearTimeout(saveTimer);announce.textContent='Time is up. Submitting your current work.';submitFinal(true);const activeToken=currentToken;finalizationTimer=setTimeout(()=>{if(activeToken===currentToken)loadToken(activeToken);},125000);}
     };
     const form=panel('Your work');form.append(node('p','','Explain your approach and your final recommendation or deliverable. Your draft stays in this browser tab until submission.'));
     const responseWrap=node('div','field'),lab=node('label','','Your response'),response=node('textarea');response.id='candidate-response';lab.htmlFor=response.id;response.rows=13;response.maxLength=20000;response.required=true;response.placeholder='Write your work here…';responseWrap.append(lab,response);form.append(responseWrap);
