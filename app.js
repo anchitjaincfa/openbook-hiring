@@ -242,12 +242,37 @@
       row.append(grid,remove);logArea.append(row);t.addEventListener('input',persist);p.addEventListener('input',persist);
     };
     const storageKey='openbook-draft-'+currentToken;
-    let saveInFlight=Promise.resolve(),lastSavedPayload='',pendingSerialized='',lastSaveAttemptAt=0,saveConflict=false,serverRevision=Number(c.draft?.revision||0),nextRevision=serverRevision+1;
+    let localRecord=null;try{localRecord=JSON.parse(sessionStorage.getItem(storageKey)||'null');}catch{}
+    let serverRevision=Number(c.draft?.revision||0),nextRevision=Math.max(serverRevision,Number(localRecord?.attemptedRevision||0))+1;
+    let lastSavedPayload='',lastSaveAttemptAt=0,saveConflict=false;
+    const pendingPayloads=new Set(),inFlight=new Set();
     const snapshot=()=>({action:'autosave',token:currentToken,response:response.value,promptLog:Array.from(logArea.querySelectorAll('.prompt-row')).map(row=>({tool:row.querySelector('input').value.trim(),prompt:row.querySelector('textarea').value.trim()})).filter(x=>x.tool||x.prompt),caughtIssues:lines(issueInput.value)});
-    saveDraft=(urgent=false)=>{if(expiryHandled||saveConflict||!document.contains(response))return saveInFlight;const payload=snapshot(),serialized=JSON.stringify(payload);if(!payload.response.trim()&&!payload.promptLog.length&&!payload.caughtIssues.length&&!lastSavedPayload&&!pendingSerialized)return saveInFlight;if(payload.promptLog.length>20||payload.caughtIssues.length>10||payload.caughtIssues.some(x=>x.length>500)){saveStatus.textContent='Use up to 20 prompts and 10 issues of 500 characters each.';return saveInFlight;}if(serialized===lastSavedPayload||serialized===pendingSerialized)return saveInFlight;const elapsed=Date.now()-lastSaveAttemptAt;if(!urgent&&elapsed<15000){clearTimeout(saveTimer);saveTimer=setTimeout(()=>saveDraft(),15000-elapsed);return saveInFlight;}lastSaveAttemptAt=Date.now();pendingSerialized=serialized;payload.revision=nextRevision++;saveStatus.textContent='Saving work…';saveInFlight=saveInFlight.catch(()=>{}).then(()=>{if(saveConflict){const err=new Error('A newer draft exists in another tab.');err.status=409;throw err;}return api(payload);}).then(result=>{lastSavedPayload=serialized;if(pendingSerialized===serialized)pendingSerialized='';serverRevision=payload.revision;try{const local=JSON.parse(sessionStorage.getItem(storageKey)||'null');if(local){local.revision=serverRevision;sessionStorage.setItem(storageKey,JSON.stringify(local));}}catch{}if(document.contains(saveStatus))saveStatus.textContent='Saved at '+fmtDate(result.savedAt);}).catch(err=>{if(pendingSerialized===serialized)pendingSerialized='';if(err.status===409){saveConflict=true;if(document.contains(saveStatus))saveStatus.textContent='A newer draft was saved in another tab. Copy your work, then refresh this page.';}else if(document.contains(saveStatus))saveStatus.textContent='Save failed. Keep this tab open; we will retry.';if(/deadline|time/i.test(err.message||''))visibilityHandler?.();});return saveInFlight;};
-    const persist=()=>{try{sessionStorage.setItem(storageKey,JSON.stringify({response:response.value,issues:issueInput.value,prompts:Array.from(logArea.querySelectorAll('.prompt-row')).map(row=>({tool:row.querySelector('input').value,prompt:row.querySelector('textarea').value})),revision:serverRevision}));}catch{}clearTimeout(saveTimer);saveTimer=setTimeout(saveDraft,2500);};
-    try{const local=JSON.parse(sessionStorage.getItem(storageKey)||'null'),remote=c.draft,saved=remote&&Number(remote.revision||0)>Number(local?.revision||0)?remote:local||remote;if(saved){response.value=text(saved.response);issueInput.value=Array.isArray(saved.caughtIssues)?saved.caughtIssues.join('\n'):text(saved.issues);for(const item of saved.prompts||saved.promptLog||[])addRow(item.tool,item.prompt);}}catch{if(c.draft){response.value=text(c.draft.response);issueInput.value=lines(c.draft.caughtIssues).join('\n');for(const item of c.draft.promptLog||[])addRow(item.tool,item.prompt);}}
-    if(c.draft)lastSavedPayload=JSON.stringify({action:'autosave',token:currentToken,response:text(c.draft.response),promptLog:c.draft.promptLog||[],caughtIssues:c.draft.caughtIssues||[]});
+    saveDraft=(urgent=false)=>{
+      if(expiryHandled||saveConflict||!document.contains(response))return Promise.resolve();
+      const payload=snapshot(),serialized=JSON.stringify(payload);
+      if(!payload.response.trim()&&!payload.promptLog.length&&!payload.caughtIssues.length&&!lastSavedPayload&&!pendingPayloads.size)return Promise.resolve();
+      if(payload.promptLog.length>20||payload.caughtIssues.length>10||payload.caughtIssues.some(x=>x.length>500)){saveStatus.textContent='Use up to 20 prompts and 10 issues of 500 characters each.';return Promise.resolve();}
+      if(serialized===lastSavedPayload||pendingPayloads.has(serialized))return Promise.resolve();
+      const elapsed=Date.now()-lastSaveAttemptAt;
+      if(!urgent&&elapsed<15000){clearTimeout(saveTimer);saveTimer=setTimeout(()=>saveDraft(),15000-elapsed);return Promise.resolve();}
+      if(nextRevision>300){saveStatus.textContent='Save limit reached. Submit your work before time ends.';return Promise.resolve();}
+      lastSaveAttemptAt=Date.now();payload.revision=nextRevision++;pendingPayloads.add(serialized);saveStatus.textContent='Saving work…';
+      try{const local=JSON.parse(sessionStorage.getItem(storageKey)||'null');if(local){local.attemptedRevision=payload.revision;sessionStorage.setItem(storageKey,JSON.stringify(local));}}catch{}
+      let job;job=api(payload).then(result=>{
+        if(payload.revision>=serverRevision){serverRevision=payload.revision;lastSavedPayload=serialized;if(document.contains(saveStatus))saveStatus.textContent='Saved at '+fmtDate(result.savedAt);}
+        try{const local=JSON.parse(sessionStorage.getItem(storageKey)||'null');if(local){local.revision=serverRevision;local.dirty=JSON.stringify(snapshot())!==serialized;local.attemptedRevision=Math.max(Number(local.attemptedRevision||0),payload.revision);sessionStorage.setItem(storageKey,JSON.stringify(local));}}catch{}
+      }).catch(err=>{
+        if(err.status===409&&/revision already used/i.test(err.message||'')){saveConflict=true;if(document.contains(saveStatus))saveStatus.textContent='A newer draft was saved in another tab. Copy your work, then refresh this page.';}
+        else if(document.contains(saveStatus))saveStatus.textContent='Save failed. Keep this tab open; we will retry.';
+        if(err.status===409&&/45-minute window/i.test(err.message||'')&&!document.hidden)visibilityHandler?.();
+      }).finally(()=>{pendingPayloads.delete(serialized);inFlight.delete(job);});
+      inFlight.add(job);return job;
+    };
+    const persist=()=>{try{sessionStorage.setItem(storageKey,JSON.stringify({response:response.value,issues:issueInput.value,prompts:Array.from(logArea.querySelectorAll('.prompt-row')).map(row=>({tool:row.querySelector('input').value,prompt:row.querySelector('textarea').value})),revision:serverRevision,attemptedRevision:nextRevision-1,dirty:true}));}catch{}clearTimeout(saveTimer);saveTimer=setTimeout(()=>saveDraft(),2500);};
+    const remote=c.draft,saved=localRecord?.dirty?localRecord:remote&&Number(remote.revision||0)>Number(localRecord?.revision||0)?remote:localRecord||remote;
+    if(saved){response.value=text(saved.response);issueInput.value=Array.isArray(saved.caughtIssues)?saved.caughtIssues.join('\n'):text(saved.issues);for(const item of saved.prompts||saved.promptLog||[])addRow(item.tool,item.prompt);}
+    if(remote)lastSavedPayload=JSON.stringify({action:'autosave',token:currentToken,response:text(remote.response),promptLog:remote.promptLog||[],caughtIssues:remote.caughtIssues||[]});
+    if(localRecord?.dirty&&remote&&Number(remote.revision||0)>Number(localRecord.revision||0))saveStatus.textContent='Unsaved edits from this tab were restored. Review them before continuing.';
     response.addEventListener('input',persist);issueInput.addEventListener('input',persist);addPrompt.addEventListener('click',()=>{addRow();persist();});
     const submit=node('button','button button-primary','Submit final work →');submit.type='button';submit.style.marginTop='17px';
     let submitting=false;
