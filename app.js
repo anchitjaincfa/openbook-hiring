@@ -9,7 +9,6 @@
   let currentToken;
   let creatorKey='';
   let issuedLinks=[];
-  let issuedLinksOwner;
   const text = (value) => value == null ? '' : String(value);
   const lines = (value) => Array.isArray(value) ? value.map(text).filter(Boolean) : text(value).split(/\n+/).map(v => v.trim()).filter(Boolean);
   const safeName = (value) => text(value).trim().slice(0, 120);
@@ -79,7 +78,7 @@
   }
   function demo() {
     clearInterval(timerId);currentToken=null;
-    app.innerHTML=`<div class="app-view"><div class="view-header"><div><span class="eyebrow">Read-only sample</span><h1>See the whole signal.</h1><p>A synthetic example shows what managers, candidates, and reviewers see. No access code needed.</p></div><button class="button button-outline" id="sample-back">← Back to builder</button></div><div class="demo-tabs" role="tablist" aria-label="Sample views"><button type="button" class="demo-tab active" data-demo="manager" role="tab" aria-selected="true">Manager</button><button type="button" class="demo-tab" data-demo="candidate" role="tab" aria-selected="false">Candidate</button><button type="button" class="demo-tab" data-demo="reviewer" role="tab" aria-selected="false">Reviewer</button></div><div id="demo-content"></div></div>`;
+    app.innerHTML=`<div class="app-view"><div class="view-header"><div><span class="eyebrow">Read-only sample</span><h1>See the whole signal.</h1><p>A synthetic example shows what managers, candidates, and reviewers see. No access code needed.</p></div><button class="button button-outline" id="sample-back">← Back to builder</button></div><div class="demo-tabs" aria-label="Sample views"><button type="button" class="demo-tab active" data-demo="manager" aria-pressed="true">Manager</button><button type="button" class="demo-tab" data-demo="candidate" aria-pressed="false">Candidate</button><button type="button" class="demo-tab" data-demo="reviewer" aria-pressed="false">Reviewer</button></div><div id="demo-content"></div></div>`;
     const content=app.querySelector('#demo-content');
     const show=(role)=>{
       content.replaceChildren();
@@ -97,10 +96,10 @@
         const answer=panel('Candidate response and evidence');answer.append(node('p','','The candidate offers a clear segmentation plan, but gives little evidence for their estimate of impact. Their prompt log shows a useful verification step.'));content.append(answer);
         const rubric=panel('Score each criterion from 1 to 4');list(rubric,['Problem framing — 4/4: defines a measurable bottleneck','Practical prioritization — 3/4: plausible sequence, impact estimate needs support','AI judgment — 4/4: checks generated themes against source notes']);content.append(rubric);
       }
-      app.querySelectorAll('.demo-tab').forEach(tab=>{const active=tab.dataset.demo===role;tab.classList.toggle('active',active);tab.setAttribute('aria-selected',String(active));});
+      app.querySelectorAll('.demo-tab').forEach(tab=>{const active=tab.dataset.demo===role;tab.classList.toggle('active',active);tab.setAttribute('aria-pressed',String(active));});
     };
     app.querySelectorAll('.demo-tab').forEach(tab=>tab.addEventListener('click',()=>show(tab.dataset.demo)));
-    app.querySelector('#sample-back').addEventListener('click',()=>{landing();window.scrollTo({top:0,behavior:'smooth'});});
+    app.querySelector('#sample-back').addEventListener('click',()=>{landing();const h=app.querySelector('h1');h.tabIndex=-1;h.focus({preventScroll:true});window.scrollTo({top:0,behavior:'smooth'});});
     show('manager');const h=app.querySelector('h1');h.tabIndex=-1;h.focus({preventScroll:true});window.scrollTo({top:0,behavior:'instant'});
   }
   function editField(parent,label,key,opts={}) {
@@ -132,6 +131,7 @@
       box.append(anchors);rubric.append(box);
     });
     app.querySelector('#back-draft').addEventListener('click',()=>{if(confirm('Discard this draft and start over?'))landing();});
+    const draftHeading=app.querySelector('h1');draftHeading.tabIndex=-1;draftHeading.focus({preventScroll:true});window.scrollTo({top:0,behavior:'instant'});
     app.querySelector('#draft-form').addEventListener('submit',async(e)=>{
       e.preventDefault(); const form=e.currentTarget, button=form.querySelector('#publish-button');
       form.querySelectorAll('[data-key]').forEach(input=>{draft[input.dataset.key]=['deliverables','followUpQuestions'].includes(input.dataset.key)?lines(input.value):input.value.trim();});
@@ -232,7 +232,7 @@
     const addRow=(tool='',prompt='')=>{
       const row=node('div','prompt-row'),grid=node('div','form-grid'),toolWrap=node('div','field'),promptWrap=node('div','field field-full');
       const t=node('input'),p=node('textarea');t.placeholder='Tool name (e.g. ChatGPT)';t.maxLength=80;t.value=tool;p.placeholder='What did you ask?';p.maxLength=1000;p.value=prompt;
-      toolWrap.append(node('label','','Tool'),t);promptWrap.append(node('label','','Prompt'),p);grid.append(toolWrap,promptWrap);
+      const rowId='prompt-'+Math.random().toString(36).slice(2);t.id=rowId+'-tool';p.id=rowId+'-text';const toolLabel=node('label','','Tool'),promptLabel=node('label','','Prompt');toolLabel.htmlFor=t.id;promptLabel.htmlFor=p.id;toolWrap.append(toolLabel,t);promptWrap.append(promptLabel,p);grid.append(toolWrap,promptWrap);
       const remove=node('button','text-link','Remove');remove.type='button';remove.addEventListener('click',()=>{row.remove();persist();});
       row.append(grid,remove);logArea.append(row);t.addEventListener('input',persist);p.addEventListener('input',persist);
     };
@@ -287,7 +287,7 @@
     else form.addEventListener('submit',async(e)=>{e.preventDefault();const scores=Array.from(rows.querySelectorAll('.score-row')).map(row=>({criterionId:row.dataset.criterionId,score:Number(row.querySelector('select').value),evidence:row.querySelector('textarea').value.trim()}));if(scores.some(s=>!s.score||!s.evidence)){showToast('Score every criterion and include evidence.');return;}await busy(button,async()=>{await api({action:'score',token:currentToken,scores});await loadToken(currentToken);showToast('Scorecard submitted.');});});
   }
   async function loadToken(token) {
-    clearInterval(timerId);if(visibilityHandler){document.removeEventListener('visibilitychange',visibilityHandler);visibilityHandler=null;}const sequence=++loadSequence;if(token!==currentToken){issuedLinks=[];issuedLinksOwner=token;}currentToken=token;app.innerHTML='<div class="loading-screen"><span class="spinner" aria-hidden="true"></span><p>Opening your workspace…</p></div>';
+    clearInterval(timerId);if(visibilityHandler){document.removeEventListener('visibilitychange',visibilityHandler);visibilityHandler=null;}const sequence=++loadSequence;if(token!==currentToken){issuedLinks=[];}currentToken=token;app.innerHTML='<div class="loading-screen"><span class="spinner" aria-hidden="true"></span><p>Opening your workspace…</p></div>';
     try {const data=await view(token);if(sequence!==loadSequence||currentToken!==token)return;if(data.role==='manager')manager(data);else if(data.role==='candidate')candidate(data);else if(data.role==='reviewer')reviewer(data);else throw new Error('This link has an unknown role.');}
     catch(err){if(sequence!==loadSequence||currentToken!==token)return;app.innerHTML='<div class="error-screen"><span class="eyebrow">Link unavailable</span><h1>We couldn’t open this workspace.</h1><p id="error-message"></p><a class="button button-dark" href="/">Return home</a></div>';set('#error-message',err.message||'The link may have expired or been revoked.');}
     window.scrollTo({top:0,behavior:'instant'});
